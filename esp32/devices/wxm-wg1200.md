@@ -116,6 +116,55 @@ attached that could be the WG1200, pass its port or USB serial number
 - Muse's over-the-air update is off on this board: from `ota_1` the next
   update slot is `ota_0`.
 
+### Releases, the QEMU boot check and screenshots
+
+`.github/workflows/wg1200-release.yml` builds a release on GitHub: push a
+`wg1200-v<X.Y.Z>` tag, or run the workflow by hand with a version (it publishes
+only with `publish_release`). `tools/wg1200_release_build.sh VERSION OUT_DIR`
+is the build it runs, and stops if an SDK token is set anywhere it could reach
+the image. A release holds:
+
+- `muse-gadget-wg1200-<version>-unsigned.bin`: the app with no signature, the
+  file to sign with WeatherXM's RSA-3072 key for retail units. It does not
+  start unsigned: with `CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT`
+  (`sdkconfig.defaults`) the app's startup stops when its own image carries no
+  signature.
+- `muse-gadget-wg1200-<version>-devkey-signed.bin`: the same bytes with the
+  signature of the shared development key in this repository
+  (`dev_signing_key.pem`), which is what `build-muse-wxm-wg1200/muse-gadget.bin`
+  is. Unfused development units boot it; the key is public and protects
+  nothing.
+- `partition-table.bin` (`0x00C000`) and `otadata_ota1.bin` (`0x013000`), no
+  bootloader, `SHA256SUMS.txt` and `BUILD_INFO.txt`.
+- `wg1200_qemu_boot*.log` and the `wg1200_*.png` screens below.
+
+`tools/qemu_wg1200_boot.py` boots a build in Espressif's ESP32-S3 QEMU
+(`qemu-system-xtensa -M esp32s3 -m 8M`; install it with
+`python $IDF_PATH/tools/idf_tools.py install qemu-xtensa`). It composes the
+16 MB flash as `wg1200_dualboot.sh install` leaves a unit (bootloader, the
+dual-boot table, otadata for `ota_1`, the app at `0x820000`), keeps UART0's log
+and checks the boot stage by stage, with no panic on the way:
+
+```sh
+tools/qemu_wg1200_boot.py --build-dir build-muse-wxm-wg1200 --until app-start
+tools/qemu_wg1200_boot.py --build-dir build-muse-wxm-wg1200-qemu
+```
+
+The emulator does not run the release image past the app's start: built with
+QIO flash reads and code run from PSRAM, the app cannot read its own image back
+from flash there, so its startup does not find the image's signature. The
+second command boots the same source built with
+`devices/sdkconfig.muse-wxm-wg1200-qemu` (DIO flash, code kept in flash) into
+Muse, up to the board driver's look for the PCA9535 I/O expander, which the
+emulated machine does not have. Neither is a test of the panel, touch, LoRa or
+the radios.
+
+`tools/render_wg1200_screens.sh OUT_DIR` renders the UI's screens at 480x480
+with the desktop simulator (`MUSE_SIM_BOARD=wg1200`, see
+[`../simulator/README.md`](../simulator/README.md)) as `wg1200_<screen>.png`
+and one `wg1200_preview_sheet.png`. They are the UI code's pixels, not
+photographs of the panel.
+
 ### Building from source (ESP-IDF v6.0.3)
 
 Activate ESP-IDF v6.0.3 and run commands from `esp32/`.

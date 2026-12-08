@@ -1,0 +1,357 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The WeatherXM WG1200's Muse firmware release: the unsigned image built with
+# ESP-IDF v6.0.3, a boot of it in Espressif's ESP32-S3 QEMU, and the UI's
+# screens from the desktop simulator, published as a GitHub Release.
+#
+#   - a wg1200-v<X.Y.Z> tag builds and publishes that release;
+#   - "Run workflow" builds <version> and publishes it only with
+#     publish_release (otherwise the files stay on the run as artifacts);
+#   - a pull request that changes this pipeline runs it without publishing.
+#
+# Nothing is signed here and no SDK token is built in: WeatherXM signs the
+# unsigned image for retail (Secure Boot V2) units outside this repository.
+name: WG1200 release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (MAJOR.MINOR.PATCH), published as tag wg1200-v<version>
+        required: true
+        default: "0.3.0"
+      publish_release:
+        description: Publish the GitHub Release (off - build, boot and render only)
+        type: boolean
+        default: false
+      prerelease:
+        description: Mark the release as a pre-release
+        type: boolean
+        default: true
+  push:
+    tags:
+      - "wg1200-v*"
+  pull_request:
+    paths:
+      - .github/workflows/wg1200-release.yml
+      - esp32/tools/wg1200_release_build.sh
+      - esp32/tools/qemu_wg1200_boot.py
+      - esp32/tools/render_wg1200_screens.sh
+      - esp32/devices/sdkconfig.muse-wxm-wg1200-qemu
+      - esp32/simulator/src/sim_board.c
+
+permissions:
+  contents: read
+
+# The ESP-IDF release, as .github/workflows/esp32.yml pins it: the
+# espressif/idf:v6.0.3 image by digest.
+env:
+  IDF_VERSION: v6.0.3
+  IDF_IMAGE: espressif/idf
+  IDF_IMAGE_DIGEST: sha256:54278f2c01e6e759502e2f04c9103589c17528923426f4d63193490c7a08f555
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-unsigned:
+    name: Build the unsigned WG1200 image
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # A tag names its own version; a pull request's dry run is never published.
+      - name: Release version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            push) version=${GITHUB_REF_NAME#wg1200-v} ;;
+            workflow_dispatch) version=$INPUT_VERSION ;;
+            *) version=0.0.0-pr$PR_NUMBER ;;
+          esac
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$version' is not a MAJOR.MINOR.PATCH version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=wg1200-v$version" >> "$GITHUB_OUTPUT"
+          echo "WG1200 release $version"
+
+      # Before ESP-IDF's large image is pulled.
+      - name: Free disk space (preinstalled Android SDK, ~12 GB)
+        run: |
+          sudo rm -rf /usr/local/lib/android
+          df -h /
+
+      - name: Pull the ESP-IDF image
+        run: .github/esp32/pull_idf_image.sh "$IDF_IMAGE" "$IDF_VERSION" "$IDF_IMAGE_DIGEST"
+
+      # No secret reaches this step: the image carries no SDK token, and the
+      # build script stops if it finds one.
+      - name: Build and package (ESP-IDF ${{ env.IDF_VERSION }})
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/project" -w /project/esp32 -e VERSION \
+            "$IDF_IMAGE@$IDF_IMAGE_DIGEST" bash -c '
+              set -euo pipefail
+              git config --global --add safe.directory "*"
+              tools/wg1200_release_build.sh "$VERSION" /project/out
+              chmod -R a+rX /project/out'
+          {
+            echo "### WG1200 $VERSION: unsigned build"
+            echo '```'
+            cat out/release/BUILD_INFO.txt
+            echo
+            cat out/release/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wg1200-firmware
+          path: out/release/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload the QEMU inputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wg1200-qemu-inputs
+          path: out/qemu/
+          if-no-files-found: error
+          retention-days: 7
+
+  qemu-boot-smoke:
+    name: Boot in ESP32-S3 QEMU
+    needs: build-unsigned
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wg1200-firmware
+          path: out/release
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wg1200-qemu-inputs
+          path: out/qemu
+
+      - name: Free disk space (preinstalled Android SDK, ~12 GB)
+        run: |
+          sudo rm -rf /usr/local/lib/android
+          df -h /
+
+      - name: Pull the ESP-IDF image
+        run: .github/esp32/pull_idf_image.sh "$IDF_IMAGE" "$IDF_VERSION" "$IDF_IMAGE_DIGEST"
+
+      # Espressif's QEMU (the ESP32-S3 machine) from the image's own tool
+      # list. Two boots: the release image through the whole boot chain, as
+      # far as the emulator runs it, and the QEMU build of the same source
+      # into Muse. Both logs are kept even when a boot fails.
+      - name: Boot the WG1200 images
+        run: |
+          mkdir -p out/logs
+          set +e    # the logs and the summary are wanted from a failed boot too
+          docker run --rm -v "$GITHUB_WORKSPACE:/project" -w /project \
+            "$IDF_IMAGE@$IDF_IMAGE_DIGEST" bash -c '
+              set -uo pipefail
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends libgcrypt20 libglib2.0-0 libpixman-1-0 libsdl2-2.0-0 libslirp0 > /dev/null || exit 1
+              python "$IDF_PATH/tools/idf_tools.py" --non-interactive install qemu-xtensa > /tmp/qemu-install.log 2>&1 || { tail -20 /tmp/qemu-install.log; exit 1; }
+              rc=0
+              echo "== The release image (to the app start: QEMU does not run it further)"
+              python esp32/tools/qemu_wg1200_boot.py \
+                --bootloader out/qemu/bootloader.bin --partition-table out/release/partition-table.bin \
+                --otadata out/release/otadata_ota1.bin --app out/qemu/muse-gadget.bin \
+                --until app-start --log out/logs/wg1200_qemu_boot_release_image.log || rc=1
+              echo "== The QEMU build of the same source (into Muse)"
+              python esp32/tools/qemu_wg1200_boot.py \
+                --bootloader out/qemu/bootloader-qemu.bin --partition-table out/release/partition-table.bin \
+                --otadata out/release/otadata_ota1.bin --app out/qemu/muse-gadget-qemu.bin \
+                --until muse-init --log out/logs/wg1200_qemu_boot.log || rc=1
+              chmod -R a+rX out/logs
+              exit $rc' | tee out/logs/summary.txt
+          status=${PIPESTATUS[0]}
+          {
+            echo "### WG1200 boot in ESP32-S3 QEMU"
+            echo '```'
+            grep '^\[qemu-wg1200\]\|^==' out/logs/summary.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          rm -f out/logs/summary.txt
+          exit "$status"
+
+      - name: Upload the boot logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wg1200-qemu-boot-logs
+          path: out/logs/
+          if-no-files-found: warn
+          retention-days: 30
+
+  screenshots:
+    name: Render the UI screens
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install SDL2, Ninja and Pillow
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libsdl2-dev ninja-build python3-pil
+
+      - name: Build the simulator
+        run: |
+          cmake -S esp32/simulator -B build/simulator -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/simulator --parallel --target muse_simulator
+
+      - name: Render the WG1200 screens (480x480)
+        run: |
+          MUSE_SIM=build/simulator/muse_simulator esp32/tools/render_wg1200_screens.sh out/screens
+          ls -l out/screens
+
+      - name: Upload the screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wg1200-screenshots
+          path: out/screens/wg1200_*.png
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish the GitHub Release
+    needs: [build-unsigned, qemu-boot-smoke, screenshots]
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build-unsigned.outputs.version }}
+      TAG: ${{ needs.build-unsigned.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wg1200-firmware
+          path: release
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wg1200-qemu-boot-logs
+          path: release
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wg1200-screenshots
+          path: release
+
+      - name: Check the files
+        working-directory: release
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          for f in "muse-gadget-wg1200-$VERSION-unsigned.bin" "muse-gadget-wg1200-$VERSION-devkey-signed.bin" \
+                   partition-table.bin otadata_ota1.bin wg1200_qemu_boot.log wg1200_preview_sheet.png wg1200_home.png; do
+            [ -s "$f" ] || { echo "::error::$f is missing from the release"; exit 1; }
+          done
+          ls -l
+
+      # The pictures in the notes are the release's own files.
+      - name: Write the release notes
+        working-directory: release
+        run: |
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          {
+            echo "## Muse Gadget for the WeatherXM WG1200, $VERSION"
+            echo
+            echo "Built from \`$GITHUB_SHA\` with ESP-IDF $IDF_VERSION by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). No SDK token is built in: send yours over USB serial after flashing (\`>sdk_token=mgst_...\`)."
+            echo
+            echo "![The WG1200's Muse screens]($base/wg1200_preview_sheet.png)"
+            echo
+            echo "### Firmware"
+            echo
+            echo "| File | What it is |"
+            echo "|---|---|"
+            echo "| \`muse-gadget-wg1200-$VERSION-unsigned.bin\` | **Unsigned.** The app image with no signature, to be signed with WeatherXM's RSA-3072 key for retail (Secure Boot V2) units. It does not start as it is: the firmware's startup stops when its own image carries no signature. |"
+            echo "| \`muse-gadget-wg1200-$VERSION-devkey-signed.bin\` | The same image signed with this repository's **public development key** (\`esp32/dev_signing_key.pem\`): what an unlocked development unit boots. No retail unit accepts it, and the key protects nothing. |"
+            echo "| \`partition-table.bin\` | The dual-boot partition table, at \`0x00C000\`. |"
+            echo "| \`otadata_ota1.bin\` | The boot selector for \`ota_1\`, at \`0x013000\`. |"
+            echo "| \`SHA256SUMS.txt\`, \`BUILD_INFO.txt\` | Checksums and what the images say about themselves. |"
+            echo
+            echo "Muse goes into \`ota_1\` at \`0x820000\`; WeatherXM's bootloader, certificates, NVS, \`factory\` and \`ota_0\` stay as they are. Install with \`esp32/tools/wg1200_dualboot.sh\` ([guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/esp32/devices/wxm-wg1200.md)), which checks the unit's partition table before it writes. There is no bootloader here, on purpose: never write one to a WG1200."
+            echo
+            echo '```'
+            cat SHA256SUMS.txt
+            echo '```'
+            echo
+            echo "### Boot check (ESP32-S3 QEMU)"
+            echo
+            echo "\`wg1200_qemu_boot_release_image.log\`: this release's image in \`qemu-system-xtensa -M esp32s3\`, from the ROM through the bootloader, the dual-boot partition table and the load from \`ota_1\` to the app's start. The emulator does not run this image's flash setup (QIO reads, code run from PSRAM) any further, so that boot is checked no further."
+            echo
+            echo "\`wg1200_qemu_boot.log\`: the same source built for the emulator (DIO flash, code in flash), booted into Muse until the board driver looks for the WG1200's I/O expander, which the emulated machine does not have. Neither boot involves a real unit."
+            echo
+            echo "### Screens"
+            echo
+            echo "480x480, rendered from the firmware's UI code by the desktop simulator (not photographs of a panel)."
+            echo
+            for png in wg1200_*.png; do
+              [ "$png" = wg1200_preview_sheet.png ] && continue
+              name=${png#wg1200_}; name=${name%.png}
+              echo "<img src=\"$base/$png\" width=\"240\" alt=\"${name//_/ }\" title=\"${name//_/ }\">"
+            done
+          } > ../notes.md
+          cat ../notes.md
+
+      # A tag's release is final unless its version has a suffix (-rc1); a
+      # manual run says which. An existing release gets the new files and notes.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE_INPUT: ${{ inputs.prerelease }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            pre=$PRERELEASE_INPUT
+          else
+            case $VERSION in *-*) pre=true ;; *) pre=false ;; esac
+          fi
+          title="Muse Gadget WG1200 $VERSION (unsigned)"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" release/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file notes.md --prerelease="$pre"
+          else
+            gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$title" --notes-file notes.md --prerelease="$pre"
+          fi
+          echo "Published: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
