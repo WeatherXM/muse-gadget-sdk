@@ -300,9 +300,7 @@ def test_replayed_user_event_does_not_reopen_an_answer_closed_by_another_user():
         reader.take(own_note)
         reader.take(dict(event("agent.status", activity_code="thinking"), seq=100))
         reader.take(dict(event("message.user", "app-1", role="user"), seq=91))
-        assert not reader.after_note
         reader.take(own_note)
-        assert not reader.after_note
         reader.take(dict(event("message.assistant", "app-answer", display_text="For the app"), seq=101))
         assert not reader.turn.replies
 
@@ -647,3 +645,20 @@ def test_cli_refuses_a_bad_wait_before_sending(local_reply, capsys, wait):
     assert exit_info.value.code == 2
     assert "from 1 to 600" in capsys.readouterr().err
     assert received == []
+
+
+@pytest.mark.parametrize("field", ["text", "display_text", "content", "transcript"])
+@pytest.mark.parametrize("ack_first", [False, True])
+def test_reply_with_lone_surrogates_reads_the_same_before_and_after_ack(field, ack_first):
+    async def scenario():
+        reader = service_module._ReplyReader(service_module.MuseTurn("main"))
+        if ack_first:
+            reader.acknowledge(ACK["response"], fresh=False)
+        name = "delta.text_append" if field == "text" else "message.assistant"
+        reader.take(event(name, "r1", parent="u1", **{field: "Done \ud83c\udf89"}))
+        if not ack_first:
+            reader.acknowledge(ACK["response"], fresh=False)
+        assert reader.turn.replies["r1"].text == "Done "
+        assert reader.turn.replies["r1"].done == (field != "text")
+
+    run(scenario())

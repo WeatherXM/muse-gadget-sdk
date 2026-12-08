@@ -1,8 +1,25 @@
 /*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
  * WeatherXM WG1200 Boot Guard, NVS Isolation & Dual-Boot Partition Switcher
  */
 #include "wxm_boot_mgr.h"
 
+#include <stdatomic.h>
 #include <string.h>
 #include "driver/gpio.h"
 #include "esp_app_desc.h"
@@ -18,10 +35,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hal/gpio_ll.h"
+#include "muse_crashrec.h"
+#include "muse_restart.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "soc/gpio_sig_map.h"
 
+#include "boards/board_wxm_wg1200.h"
 #include "muse_state.h"
 
 static const char *TAG = "wxm_boot";
@@ -32,7 +52,12 @@ static const char *TAG = "wxm_boot";
  * Redirect all default NVS operations (Muse settings, Link, Wi-Fi, NimBLE)
  * to the dedicated "muse_nvs" partition at 0xF21000 so WeatherXM's "nvs"
  * partition at 0xF000 is never modified or erased.
+ * They mount muse_nvs in plaintext: fail the build rather than silently
+ * ignore NVS encryption.
  */
+#if CONFIG_NVS_ENCRYPTION
+#error "WG1200 mounts muse_nvs in plaintext; NVS encryption isn't supported on this board"
+#endif
 
 esp_err_t __real_nvs_flash_init(void);
 esp_err_t __real_nvs_flash_init_partition(const char *partition_label);
@@ -46,13 +71,7 @@ esp_err_t __wrap_nvs_flash_init_partition(const char *partition_label)
     if (!partition_label || strcmp(partition_label, NVS_DEFAULT_PART_NAME) == 0) {
         partition_label = MUSE_NVS_PART;
     }
-    esp_err_t err = __real_nvs_flash_init_partition(partition_label);
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "erasing isolated %s partition (WeatherXM nvs untouched)", partition_label);
-        ESP_ERROR_CHECK(nvs_flash_erase_partition(partition_label));
-        err = __real_nvs_flash_init_partition(partition_label);
-    }
-    return err;
+    return __real_nvs_flash_init_partition(partition_label);
 }
 
 esp_err_t __wrap_nvs_flash_init(void)
@@ -82,8 +101,13 @@ esp_err_t __wrap_nvs_open(const char *name, nvs_open_mode_t open_mode, nvs_handl
 
 /* ---------- Bootloader GPIO10 + GPIO38 Factory-Reset Protection ---------- */
 
+static atomic_bool s_restart_gpios_prepared = false;
+
 void wxm_prepare_safe_restart_gpios(void)
 {
+    if (atomic_exchange(&s_restart_gpios_prepared, true)) {
+        return;
+    }
     ESP_LOGI(TAG, "Preparing GPIO 10 and 38 for safe restart...");
     /*
      * GPIO10 is LCD RGB data G0 and the factory-reset input on historical
@@ -105,20 +129,20 @@ void wxm_prepare_safe_restart_gpios(void)
     esp_rom_delay_us(100000);
 }
 
-void __real_esp_panic_handler(void *info);
-void IRAM_ATTR __wrap_esp_panic_handler(void *info)
+/* First in muse_restart's panic wrapper, the one the link allows. */
+void IRAM_ATTR muse_crashrec_board_panic(void)
 {
     esp_rom_gpio_connect_out_signal(GPIO_NUM_10, SIG_GPIO_OUT_IDX, false, false);
     gpio_ll_input_enable(&GPIO, GPIO_NUM_10);
     gpio_ll_output_enable(&GPIO, GPIO_NUM_10);
     gpio_ll_set_level(&GPIO, GPIO_NUM_10, 1);
     gpio_ll_hold_en(&GPIO, GPIO_NUM_10);
-    __real_esp_panic_handler(info);
 }
 
 void wxm_boot_guard_init(void)
 {
     static bool s_initialized = false;
+    atomic_store(&s_restart_gpios_prepared, false);
     /* Release GPIO10 pad hold if we arrived here from a safe soft-restart. */
     gpio_hold_dis(GPIO_NUM_10);
     if (s_initialized) {
@@ -198,9 +222,9 @@ void wxm_boot_get_info(wxm_boot_info_t *out)
     }
 }
 
-static StackType_t s_boot_stack[4096 / sizeof(StackType_t)];
-static StaticTask_t s_boot_tcb;
-static volatile bool s_boot_in_progress = false;
+static atomic_bool s_boot_in_progress = false;
+
+#define WXM_BOOT_TASK_STACK_BYTES 6144
 
 static esp_err_t wxm_write_otadata_for_partition(const esp_partition_t *part)
 {
@@ -264,7 +288,8 @@ static void wxm_boot_worker_task(void *arg)
 {
     const esp_partition_t *part = (const esp_partition_t *)arg;
     /* Wait briefly so any HTTP/WS/serial/UI caller can flush its response first. */
-    vTaskDelay(pdMS_TO_TICKS(300));
+    vTaskDelay(pdMS_TO_TICKS(350));
+    wg1200_buzzer_beep(80);
 
     esp_err_t err = wxm_write_otadata_for_partition(part);
     if (err != ESP_OK) {
@@ -272,15 +297,16 @@ static void wxm_boot_worker_task(void *arg)
                  part->label, esp_err_to_name(err));
         muse_state_set_mode(MUSE_MODE_ERROR);
         muse_state_set_caption("BOOT SWITCH FAILED");
-        s_boot_in_progress = false;
+        atomic_store(&s_boot_in_progress, false);
         vTaskDelete(NULL);
         return;
     }
     ESP_LOGW(TAG, "Boot partition set to '%s' (0x%lx); restarting now...",
              part->label, (unsigned long)part->address);
-    vTaskDelay(pdMS_TO_TICKS(150));
+    vTaskDelay(pdMS_TO_TICKS(100));
     wxm_prepare_safe_restart_gpios();
-    esp_restart();
+    muse_restart_soon(MUSE_RESTART_OTHER);   /* a planned restart, on muse_restart's task */
+    vTaskDelete(NULL);
 }
 
 esp_err_t wxm_boot_to_partition(const esp_partition_t *part)
@@ -288,26 +314,20 @@ esp_err_t wxm_boot_to_partition(const esp_partition_t *part)
     if (!part) {
         return ESP_ERR_NOT_FOUND;
     }
-    if (s_boot_in_progress) {
+    if (atomic_exchange(&s_boot_in_progress, true)) {
         return ESP_OK;
     }
-    s_boot_in_progress = true;
     ESP_LOGW(TAG, "Switching boot partition to '%s' (0x%lx) and rebooting...",
              part->label, (unsigned long)part->address);
     muse_state_poke();
     muse_state_set_caption("BOOTING %s...", part->label);
 
-    TaskHandle_t h = xTaskCreateStatic(
-        wxm_boot_worker_task,
-        "wxm_boot",
-        sizeof(s_boot_stack) / sizeof(StackType_t),
-        (void *)part,
-        10,
-        s_boot_stack,
-        &s_boot_tcb);
-    if (!h) {
+    /* Allocate internal-RAM task stack dynamically on demand: saves 4 KB of
+     * permanent .bss and avoids static TCB reuse hazards on vTaskDelete(NULL). */
+    if (xTaskCreate(wxm_boot_worker_task, "wxm_boot", WXM_BOOT_TASK_STACK_BYTES,
+                    (void *)part, 10, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Failed to spawn wxm_boot_worker_task");
-        s_boot_in_progress = false;
+        atomic_store(&s_boot_in_progress, false);
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;

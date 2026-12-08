@@ -1,4 +1,20 @@
 /*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
  * WeatherXM WG1200 (Seeed SenseCAP Indicator D1L) board driver for Muse.
  *
  * Hardware summary:
@@ -89,7 +105,6 @@ static lv_indev_t *s_indev;
 static SemaphoreHandle_t s_lv_lock;
 static SemaphoreHandle_t s_started;
 static esp_err_t s_start_err;
-static bool s_touch_was_pressed;
 static muse_gpio_button_t s_btn_top;
 static bool s_bl_ready;
 
@@ -201,25 +216,54 @@ void wg1200_buzzer_beep(uint32_t duration_ms)
      * over the 400 kHz I2C bus and leave IO1_5 LOW afterwards.
      */
     const uint8_t bit = (1u << (WG1200_EXP_BUZZER_EN & 7));
-    if (!wg1200_i2c_lock(200)) {
+    if (!wg1200_i2c_lock(50)) {
         return;
     }
     if (s_pca_cfg[1] & bit) {
         s_pca_cfg[1] &= (uint8_t)~bit;
         pca_write_reg(PCA9535_REG_CFG1, s_pca_cfg[1]);
     }
+    wg1200_i2c_unlock();
+
+    /* Acquire and release s_i2c_lock on each pulse cycle (leaving IO1_5 LOW
+     * before unlocking) so FT6336U touch, BMP390, and SX1262 NSS/BUSY never
+     * starve on long notification beeps. */
     int64_t end_us = esp_timer_get_time() + (int64_t)duration_ms * 1000LL;
-    uint8_t hi = (uint8_t)(s_pca_out[1] | bit);
-    uint8_t lo = (uint8_t)(s_pca_out[1] & (uint8_t)~bit);
     while (esp_timer_get_time() < end_us) {
+        if (!wg1200_i2c_lock(50)) {
+            break;
+        }
+        uint8_t hi = (uint8_t)(s_pca_out[1] | bit);
+        uint8_t lo = (uint8_t)(s_pca_out[1] & (uint8_t)~bit);
         pca_write_reg(PCA9535_REG_OUT1, hi);
         esp_rom_delay_us(110);
+        s_pca_out[1] = lo;
         pca_write_reg(PCA9535_REG_OUT1, lo);
+        wg1200_i2c_unlock();
         esp_rom_delay_us(110);
     }
-    s_pca_out[1] = lo;
-    pca_write_reg(PCA9535_REG_OUT1, lo);
-    wg1200_i2c_unlock();
+    (void)wg1200_io_set_level(WG1200_EXP_BUZZER_EN, 0);
+}
+
+/* Plays wg1200_buzzer_beep_async()'s beeps, so a caller that mustn't block
+ * (the Link session's wg1200.notify) doesn't wait out the beep. */
+static TaskHandle_t s_buzzer_task;
+
+static void buzzer_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint32_t ms = 0;
+        xTaskNotifyWait(0, UINT32_MAX, &ms, portMAX_DELAY);
+        wg1200_buzzer_beep(ms);
+    }
+}
+
+void wg1200_buzzer_beep_async(uint32_t duration_ms)
+{
+    if (duration_ms && s_buzzer_task) {
+        xTaskNotify(s_buzzer_task, duration_ms, eSetValueWithOverwrite);
+    }
 }
 
 /* --- ST7701S 9-bit SPI bit-bang helpers (used only during boot before SPI3 init) --- */
@@ -426,6 +470,10 @@ static esp_err_t init(void)
 
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_btn_top, WG1200_BTN_TOP_GPIO), TAG, "top button GPIO38");
     ESP_RETURN_ON_ERROR(backlight_init(), TAG, "backlight");
+    if (xTaskCreatePinnedToCoreWithCaps(buzzer_task, "wg1200_buzz", 3072, NULL, 4, &s_buzzer_task,
+                                        tskNO_AFFINITY, MUSE_BIG_CAPS) != pdPASS) {
+        ESP_LOGW(TAG, "no buzzer task: wg1200.notify won't beep");
+    }
 
     return ESP_OK;
 }
@@ -549,7 +597,6 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     }
     uint8_t points = buf[0] & 0x0F;
     if (points == 0 || points > 2) {
-        s_touch_was_pressed = false;
         return;
     }
     uint16_t raw_x = ((uint16_t)(buf[1] & 0x0F) << 8) | buf[2];
@@ -566,13 +613,6 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     data->point.x = x;
     data->point.y = y;
     data->state = LV_INDEV_STATE_PRESSED;
-
-    if (!s_touch_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) {
-        if (muse_link_talk_press()) {
-            ESP_LOGI(TAG, "pairing confirmed by screen tap");
-        }
-    }
-    s_touch_was_pressed = true;
 }
 
 static esp_err_t display_init(void)
@@ -654,10 +694,6 @@ static unsigned poll_buttons(void)
     unsigned ev = muse_gpio_button_poll(&s_btn_top);
 
     if (ev & MUSE_BTN_TALK_PRESS) {
-        if (muse_link_state() == MUSE_LINK_CONFIRM && muse_link_talk_press()) {
-            ESP_LOGI(TAG, "pairing confirmed by top button");
-            return 0;
-        }
         return MUSE_BTN_AUX_PRESS;
     }
     if (ev & MUSE_BTN_TALK_RELEASE) {

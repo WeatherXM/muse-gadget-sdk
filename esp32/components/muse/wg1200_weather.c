@@ -1,4 +1,20 @@
 /*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
  * WeatherXM WG1200 Indoor (BMP390) + Outdoor (SX1262 LoRa WS1001/WS1300)
  * Weather Station subsystem and gadget tool handlers.
  */
@@ -11,6 +27,7 @@
 #include <time.h>
 
 #include "boards/board_wxm_wg1200.h"
+#include "muse_owner_keys.h"
 #include "wg1200_gps.h"
 #include "wxm_boot_mgr.h"
 
@@ -19,6 +36,7 @@
 #include "driver/spi_master.h"
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_partition.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -28,7 +46,8 @@
 
 static const char *TAG = "wg1200_weather";
 
-/* External real NVS open function from wxm_boot_mgr.c for read-only factory NVS inspection */
+/* External real NVS functions from wxm_boot_mgr.c for read-only factory NVS inspection */
+extern esp_err_t __real_nvs_flash_init_partition(const char *partition_label);
 extern esp_err_t __real_nvs_open_from_partition(const char *part_name,
                                                 const char *namespace_name,
                                                 nvs_open_mode_t open_mode,
@@ -323,18 +342,39 @@ static esp_err_t bmp390_poll(float *out_temp_c, float *out_press_hpa)
 
 /* ── SX1262 LoRa Driver ──────────────────────────────────────────────────── */
 
-static void sx1262_wait_busy(uint32_t timeout_ms)
+static bool sx1262_wait_busy(uint32_t timeout_ms)
 {
     uint32_t elapsed = 0;
     while (elapsed < timeout_ms) {
         int busy = wg1200_io_get_level(WG1200_EXP_LORA_BUSY);
         if (busy == 0) {
-            return;
+            return true;
         }
         vTaskDelay(pdMS_TO_TICKS(2));
         elapsed += 2;
     }
     ESP_LOGW(TAG, "SX1262 BUSY timeout (%lu ms)", (unsigned long)timeout_ms);
+    return false;
+}
+
+static bool sx1262_cs_select(uint32_t timeout_ms)
+{
+    if (!sx1262_wait_busy(timeout_ms)) {
+        return false;
+    }
+    if (wg1200_io_set_level(WG1200_EXP_LORA_NSS, 0) != ESP_OK) {
+        ESP_LOGW(TAG, "SX1262 NSS assert failed");
+        return false;
+    }
+    return true;
+}
+
+static void sx1262_cs_deselect(bool wait_busy)
+{
+    (void)wg1200_io_set_level(WG1200_EXP_LORA_NSS, 1);
+    if (wait_busy) {
+        (void)sx1262_wait_busy(100);
+    }
 }
 
 static esp_err_t sx1262_spi_tx(const uint8_t *tx, size_t len)
@@ -361,35 +401,37 @@ static esp_err_t sx1262_spi_rx(uint8_t *rx, size_t len)
 
 static void sx1262_write_cmd(uint8_t cmd, const uint8_t *data, size_t len)
 {
-    sx1262_wait_busy(100);
-    wg1200_io_set_level(WG1200_EXP_LORA_NSS, 0);
+    if (!sx1262_cs_select(100)) {
+        return;
+    }
     sx1262_spi_tx(&cmd, 1);
     if (data && len > 0) {
         sx1262_spi_tx(data, len);
     }
-    wg1200_io_set_level(WG1200_EXP_LORA_NSS, 1);
-    if (cmd != SX126X_CMD_SET_SLEEP) {
-        sx1262_wait_busy(100);
-    }
+    sx1262_cs_deselect(cmd != SX126X_CMD_SET_SLEEP);
 }
 
 static void sx1262_read_cmd(uint8_t cmd, uint8_t *data, size_t len)
 {
-    sx1262_wait_busy(100);
-    wg1200_io_set_level(WG1200_EXP_LORA_NSS, 0);
+    if (data && len > 0) {
+        memset(data, 0, len);
+    }
+    if (!sx1262_cs_select(100)) {
+        return;
+    }
     uint8_t hdr[2] = {cmd, 0x00};
     sx1262_spi_tx(hdr, sizeof(hdr));
     if (data && len > 0) {
         sx1262_spi_rx(data, len);
     }
-    wg1200_io_set_level(WG1200_EXP_LORA_NSS, 1);
-    sx1262_wait_busy(100);
+    sx1262_cs_deselect(true);
 }
 
 static void sx1262_write_reg(uint16_t addr, uint8_t val)
 {
-    sx1262_wait_busy(100);
-    wg1200_io_set_level(WG1200_EXP_LORA_NSS, 0);
+    if (!sx1262_cs_select(100)) {
+        return;
+    }
     uint8_t buf[4] = {
         SX126X_CMD_WRITE_REGISTER,
         (uint8_t)(addr >> 8),
@@ -397,15 +439,15 @@ static void sx1262_write_reg(uint16_t addr, uint8_t val)
         val,
     };
     sx1262_spi_tx(buf, sizeof(buf));
-    wg1200_io_set_level(WG1200_EXP_LORA_NSS, 1);
-    sx1262_wait_busy(100);
+    sx1262_cs_deselect(true);
 }
 
 static uint8_t sx1262_read_reg(uint16_t addr)
 {
     uint8_t val = 0;
-    sx1262_wait_busy(100);
-    wg1200_io_set_level(WG1200_EXP_LORA_NSS, 0);
+    if (!sx1262_cs_select(100)) {
+        return 0;
+    }
     uint8_t hdr[4] = {
         SX126X_CMD_READ_REGISTER,
         (uint8_t)(addr >> 8),
@@ -414,35 +456,37 @@ static uint8_t sx1262_read_reg(uint16_t addr)
     };
     sx1262_spi_tx(hdr, sizeof(hdr));
     sx1262_spi_rx(&val, 1);
-    wg1200_io_set_level(WG1200_EXP_LORA_NSS, 1);
-    sx1262_wait_busy(100);
+    sx1262_cs_deselect(true);
     return val;
 }
 
 static void sx1262_write_buffer(uint8_t offset, const uint8_t *data, size_t len)
 {
-    sx1262_wait_busy(100);
-    wg1200_io_set_level(WG1200_EXP_LORA_NSS, 0);
+    if (!sx1262_cs_select(100)) {
+        return;
+    }
     uint8_t hdr[2] = {SX126X_CMD_WRITE_BUFFER, offset};
     sx1262_spi_tx(hdr, sizeof(hdr));
     if (data && len > 0) {
         sx1262_spi_tx(data, len);
     }
-    wg1200_io_set_level(WG1200_EXP_LORA_NSS, 1);
-    sx1262_wait_busy(100);
+    sx1262_cs_deselect(true);
 }
 
 static void sx1262_read_buffer(uint8_t offset, uint8_t *data, size_t len)
 {
-    sx1262_wait_busy(100);
-    wg1200_io_set_level(WG1200_EXP_LORA_NSS, 0);
+    if (data && len > 0) {
+        memset(data, 0, len);
+    }
+    if (!sx1262_cs_select(100)) {
+        return;
+    }
     uint8_t hdr[3] = {SX126X_CMD_READ_BUFFER, offset, 0x00};
     sx1262_spi_tx(hdr, sizeof(hdr));
     if (data && len > 0) {
         sx1262_spi_rx(data, len);
     }
-    wg1200_io_set_level(WG1200_EXP_LORA_NSS, 1);
-    sx1262_wait_busy(100);
+    sx1262_cs_deselect(true);
 }
 
 static void sx1262_set_rf_freq(uint32_t freq_hz)
@@ -655,18 +699,9 @@ typedef struct {
     float cached;
 } daily_precip_nvs_blob_t;
 
-/* The station's last valid GPS fix. The station reports one only when asked,
- * and asking takes WeatherXM's signed ack, so keep whatever arrives. */
-#define STATION_GPS_NVS_MAGIC                   0x57584750U /* 'WXGP' */
-
-typedef struct {
-    uint32_t magic;
-    uint32_t station_id;
-    double lat;
-    double lon;
-} station_gps_nvs_blob_t;
-
-/* Retain daily rain + rain rate across warm reboots / OTA / dual-boot switches */
+/* Retain daily rain across warm reboots / OTA / dual-boot switches. The
+ * rain-rate tip times are esp_timer seconds, which restart from zero at boot,
+ * so a restore clears them (init_rain_tracking_state). */
 typedef struct {
     uint32_t magic;
     int32_t daily_current_day_idx;
@@ -846,29 +881,24 @@ static void save_daily_precip_muse_nvs(void)
         .cached = s_rain_rtc.daily_precip_cached,
     };
     nvs_handle_t h = 0;
-    if (nvs_open("wxm_weather", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_blob(h, "wx_daily", &blob, sizeof(blob));
+    if (nvs_open(WG1200_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_blob(h, WG1200_KEY_DAILY, &blob, sizeof(blob));
         nvs_commit(h);
         nvs_close(h);
     }
 }
 
+/* The station's last valid fix (wg1200_gps.h). The station reports one only when asked, and asking takes
+ * WeatherXM's signed ack, so keep whatever valid one arrives. */
 static void load_station_gps_muse_nvs(void)
 {
-    station_gps_nvs_blob_t blob = {0};
-    size_t sz = sizeof(blob);
-    nvs_handle_t h = 0;
-    if (nvs_open("wxm_weather", NVS_READONLY, &h) != ESP_OK) {
-        return;
-    }
-    if (nvs_get_blob(h, "wx_gps", &blob, &sz) == ESP_OK && sz == sizeof(blob) &&
-        blob.magic == STATION_GPS_NVS_MAGIC) {
+    double lat = 0.0, lon = 0.0;
+    if (wg1200_gps_load(&lat, &lon)) {
         s_state.gps_valid = true;
-        s_state.gps_lat = blob.lat;
-        s_state.gps_lon = blob.lon;
-        ESP_LOGI(TAG, "Station GPS from muse_nvs: %.4f, %.4f", blob.lat, blob.lon);
+        s_state.gps_lat = lat;
+        s_state.gps_lon = lon;
+        ESP_LOGI(TAG, "Station GPS from muse_nvs: %.4f, %.4f", lat, lon);
     }
-    nvs_close(h);
 }
 
 /* Decodes the RMC sentence in a WEATHER_GPS_SIGNED packet: pl[25] is its
@@ -892,23 +922,11 @@ static void handle_ws1001_gps(const uint8_t *pl, uint8_t bare_len, uint32_t stat
     s_state.gps_valid = true;
     s_state.gps_lat = lat;
     s_state.gps_lon = lon;
+    if (moved) {
+        (void)wg1200_gps_save(station_id, lat, lon);   /* under the lock: an unpair's forget never comes between */
+    }
     xSemaphoreGive(s_state_mutex);
     ESP_LOGI(TAG, "WS1001[0x%08lX] GPS fix: %.4f, %.4f", (unsigned long)station_id, lat, lon);
-
-    if (moved) {
-        station_gps_nvs_blob_t blob = {
-            .magic = STATION_GPS_NVS_MAGIC,
-            .station_id = station_id,
-            .lat = lat,
-            .lon = lon,
-        };
-        nvs_handle_t h = 0;
-        if (nvs_open("wxm_weather", NVS_READWRITE, &h) == ESP_OK) {
-            nvs_set_blob(h, "wx_gps", &blob, sizeof(blob));
-            nvs_commit(h);
-            nvs_close(h);
-        }
-    }
 }
 
 static void update_daily_precip_locked(float cml_val, uint32_t pkt_sta_id)
@@ -1104,8 +1122,8 @@ static bool ws1001_try_decode(const uint8_t *pl, uint8_t len, int16_t rssi, int8
     uint16_t wg_raw = (uint16_t)(((pl[15] & 0x04) << 6) | pl[18]);
     float wind_gust = (wg_raw != 0x01FF) ? (wg_raw / 10.0f) : 0.0f;
 
-    uint16_t wind_dir = (uint16_t)(pl[19] | ((pl[20] & 0x80) << 1));
-    if (wind_dir == 0x01FF) wind_dir = 0;
+    uint16_t wind_dir_raw = (uint16_t)(pl[19] | ((pl[20] & 0x80) << 1));
+    uint16_t wind_dir = (wind_dir_raw != 0x01FF) ? wind_dir_raw : 0;
 
     uint16_t illum_raw = (uint16_t)(((pl[20] & 0x7F) << 8) | pl[21]);
     uint32_t illum_lux = (illum_raw != 0x7FFF) ? ((uint32_t)illum_raw * 10U) : 0;
@@ -1114,6 +1132,14 @@ static bool ws1001_try_decode(const uint8_t *pl, uint8_t len, int16_t rssi, int8
     float uv_index = (float)pl[22] * 0.1f;
     uint16_t rain_raw = ((uint16_t)pl[23] << 8) | pl[24];
     float rain_cml_mm = (rain_raw != 0xFFFF) ? ((float)rain_raw * 0.254f) : NAN;
+
+    uint16_t missing = (temp_raw == 0x07FF ? WG1200_MISSING_TEMP : 0) |
+                       (hum_raw == 0x03FF ? WG1200_MISSING_HUMIDITY : 0) |
+                       (ws_raw == 0x01FF ? WG1200_MISSING_WIND : 0) |
+                       (wg_raw == 0x01FF ? WG1200_MISSING_GUST : 0) |
+                       (wind_dir_raw == 0x01FF ? WG1200_MISSING_WIND_DIR : 0) |
+                       (illum_raw == 0x7FFF ? WG1200_MISSING_LIGHT : 0) |
+                       (rain_raw == 0xFFFF ? WG1200_MISSING_RAIN : 0);
 
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     s_ws1300_native_rate = false;
@@ -1143,6 +1169,7 @@ static bool ws1001_try_decode(const uint8_t *pl, uint8_t len, int16_t rssi, int8
     s_state.battery_low = (batt_mv < 2600);
     s_state.rssi_dbm = rssi;
     s_state.snr_db = snr;
+    s_state.outdoor_missing = missing;
     s_state.outdoor_updated_us = esp_timer_get_time();
     s_state.rx_packets_valid++;
     xSemaphoreGive(s_state_mutex);
@@ -1219,6 +1246,15 @@ static bool ws1300_try_decode(const uint8_t *pl, uint8_t len, int16_t rssi, int8
     uint16_t pr_raw = ((uint16_t)pl[33] << 8) | pl[34];
 
     uint32_t illum_lux = ((uint32_t)pl[36] << 16) | ((uint32_t)pl[37] << 8) | pl[38];
+    uint16_t missing = (temp_raw == 0x7FFF ? WG1200_MISSING_TEMP : 0) |
+                       (pl[22] == 0xFF ? WG1200_MISSING_HUMIDITY : 0) |
+                       (ws_raw == 0xFFFF ? WG1200_MISSING_WIND : 0) |
+                       (wg_raw == 0xFFFF ? WG1200_MISSING_GUST : 0) |
+                       (wd_raw == 0xFFFF ? WG1200_MISSING_WIND_DIR : 0) |
+                       (pl[35] == 0xFF ? WG1200_MISSING_UV : 0) |
+                       (illum_lux == 0xFFFFFF ? WG1200_MISSING_LIGHT : 0) |
+                       (pl[13] == 0xFF ? WG1200_MISSING_BATTERY : 0) |
+                       (isnan(rain_cml_mm) ? WG1200_MISSING_RAIN : 0);
     if (illum_lux == 0xFFFFFF) illum_lux = 0;
 
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
@@ -1252,6 +1288,7 @@ static bool ws1300_try_decode(const uint8_t *pl, uint8_t len, int16_t rssi, int8
     s_state.battery_low = batt_low;
     s_state.rssi_dbm = rssi;
     s_state.snr_db = snr;
+    s_state.outdoor_missing = missing;
     s_state.outdoor_updated_us = esp_timer_get_time();
     s_state.rx_packets_valid++;
     xSemaphoreGive(s_state_mutex);
@@ -1293,16 +1330,23 @@ static void wg1200_weather_task(void *arg)
         }
 
         /* 2. Apply region change if requested from UI */
-        if (s_state.sx1262_detected && s_region_dirty) {
+        xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+        bool sx_ok = s_state.sx1262_detected;
+        bool retune = sx_ok && s_region_dirty;
+        uint32_t new_freq = s_state.freq_hz;
+        wg1200_weather_region_t new_region = s_state.region;
+        if (retune) {
             s_region_dirty = false;
-            uint32_t new_freq = s_state.freq_hz;
+        }
+        xSemaphoreGive(s_state_mutex);
+        if (retune) {
             ESP_LOGI(TAG, "Re-tuning SX1262 to %s (%lu Hz)",
-                     wg1200_weather_region_name(s_state.region), (unsigned long)new_freq);
+                     wg1200_weather_region_name(new_region), (unsigned long)new_freq);
             sx1262_start_rx_continuous(new_freq);
         }
 
         /* 3. Poll SX1262 IRQ status when DIO1 / GPIO42 is asserted or every 200 ms */
-        if (s_state.sx1262_detected &&
+        if (sx_ok &&
             (gpio_get_level(WG1200_LORA_PIN_EXP_INT) == 0 || (tick_count % 2 == 0))) {
             uint8_t irq_buf[2] = {0};
             sx1262_read_cmd(SX126X_CMD_GET_IRQ_STATUS, irq_buf, sizeof(irq_buf));
@@ -1349,9 +1393,10 @@ static void wg1200_weather_task(void *arg)
 
 /* ── Region & Rain Baseline Persistence & Init ───────────────────────────── */
 
-static void init_rain_tracking_state(void)
+static void init_rain_tracking_state(bool stock_nvs_mounted)
 {
     if (s_rain_rtc.magic == DAILY_PRECIP_NVS_MAGIC) {
+        reset_precip_rate_params_locked();
         ESP_LOGI(TAG, "Restored rain tracking from RTC RAM (day=%ld, sta=0x%08lX, baseline=%.2f, daily=%.2f mm)",
                  (long)s_rain_rtc.daily_current_day_idx,
                  (unsigned long)s_rain_rtc.daily_station_id,
@@ -1371,8 +1416,9 @@ static void init_rain_tracking_state(void)
     bool loaded = false;
 
     nvs_handle_t h = 0;
-    if (nvs_open("wxm_weather", NVS_READONLY, &h) == ESP_OK) {
-        if (nvs_get_blob(h, "wx_daily", &blob, &sz) == ESP_OK &&
+    esp_err_t muse_ns = nvs_open(WG1200_NS, NVS_READONLY, &h);
+    if (muse_ns == ESP_OK) {
+        if (nvs_get_blob(h, WG1200_KEY_DAILY, &blob, &sz) == ESP_OK &&
             sz == sizeof(blob) && blob.magic == DAILY_PRECIP_NVS_MAGIC &&
             !isnan(blob.baseline_cml) && blob.baseline_cml >= 0.0f) {
             loaded = true;
@@ -1380,14 +1426,23 @@ static void init_rain_tracking_state(void)
         nvs_close(h);
     }
 
-    if (!loaded) {
+    /* The stock record seeds Muse's only at Muse's first boot on this station, before its own namespace exists
+     * (made just below). An owner change erases Muse's copy (muse_owner_keys.h) and leaves the namespace, so a
+     * later cold boot never brings the last owner's day back from stock. */
+    bool first_boot = muse_ns == ESP_ERR_NVS_NOT_FOUND;
+    if (first_boot && nvs_open(WG1200_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    bool from_stock = false;
+    if (!loaded && stock_nvs_mounted && first_boot) {
         nvs_handle_t fh = 0;
         sz = sizeof(blob);
         if (__real_nvs_open_from_partition("nvs", "settings", NVS_READONLY, &fh) == ESP_OK) {
-            if (nvs_get_blob(fh, "wx_daily", &blob, &sz) == ESP_OK &&
+            if (nvs_get_blob(fh, WG1200_KEY_DAILY, &blob, &sz) == ESP_OK &&
                 sz == sizeof(blob) && blob.magic == DAILY_PRECIP_NVS_MAGIC &&
                 !isnan(blob.baseline_cml) && blob.baseline_cml >= 0.0f) {
-                loaded = true;
+                loaded = from_stock = true;
             }
             nvs_close(fh);
         }
@@ -1402,17 +1457,18 @@ static void init_rain_tracking_state(void)
         ESP_LOGI(TAG, "Restored daily rain from NVS (day=%ld, sta=0x%08lX, baseline=%.2f, daily=%.2f mm)",
                  (long)blob.day_idx, (unsigned long)blob.station_id,
                  blob.baseline_cml, blob.cached);
+        if (from_stock) save_daily_precip_muse_nvs();   /* Muse's own from here: a later cold boot reads it */
     }
 }
 
-static void load_initial_region(void)
+static void load_initial_region(bool stock_nvs_mounted)
 {
     wg1200_weather_region_t region = WG1200_REGION_EU868;
     bool loaded_from_muse = false;
 
     /* 1. Check muse_nvs first (via wrapped nvs_open) */
     nvs_handle_t h = 0;
-    if (nvs_open("wxm_weather", NVS_READONLY, &h) == ESP_OK) {
+    if (nvs_open(WG1200_NS, NVS_READONLY, &h) == ESP_OK) {
         uint8_t reg_u8 = 0;
         if (nvs_get_u8(h, "region", &reg_u8) == ESP_OK && reg_u8 < WG1200_REGION_COUNT) {
             region = (wg1200_weather_region_t)reg_u8;
@@ -1423,7 +1479,8 @@ static void load_initial_region(void)
 
     /* 2. Inspect factory WeatherXM NVS ("nvs", namespace "settings") read-only for region, paired ws_id, tz_offset */
     nvs_handle_t fh = 0;
-    if (__real_nvs_open_from_partition("nvs", "settings", NVS_READONLY, &fh) == ESP_OK) {
+    if (stock_nvs_mounted &&
+        __real_nvs_open_from_partition("nvs", "settings", NVS_READONLY, &fh) == ESP_OK) {
         if (!loaded_from_muse) {
             char freq_str[16] = {0};
             size_t len = sizeof(freq_str);
@@ -1464,14 +1521,35 @@ static void load_initial_region(void)
     s_state.freq_hz = k_region_freqs[region];
 }
 
+static void sync_factory_nvs_readonly(void)
+{
+    /* Mount stock WeatherXM "nvs" through a copy of its partition flagged
+     * read-only: NVS then never repairs or erases anything on it, and the
+     * partition layer refuses every write. Read region/station/rain settings,
+     * then unmount it. */
+    static esp_partition_t stock_ro;
+    const esp_partition_t *stock = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+                                                            ESP_PARTITION_SUBTYPE_DATA_NVS, "nvs");
+    bool stock_nvs_mounted = false;
+    if (stock) {
+        stock_ro = *stock;
+        stock_ro.readonly = true;
+        stock_nvs_mounted = nvs_flash_init_partition_ptr(&stock_ro) == ESP_OK;
+    }
+    load_initial_region(stock_nvs_mounted);
+    init_rain_tracking_state(stock_nvs_mounted);
+    if (stock_nvs_mounted) {
+        (void)nvs_flash_deinit_partition("nvs");
+    }
+}
+
 esp_err_t wg1200_weather_init(void)
 {
     if (!s_state_mutex) {
         s_state_mutex = xSemaphoreCreateMutex();
     }
 
-    load_initial_region();
-    init_rain_tracking_state();
+    sync_factory_nvs_readonly();
     load_station_gps_muse_nvs();
 
     esp_err_t bmp_err = bmp390_init_hw();
@@ -1497,6 +1575,26 @@ esp_err_t wg1200_weather_init(void)
 
     xTaskCreatePinnedToCore(wg1200_weather_task, "wg1200_wx", 4096, NULL, 4, NULL, 1);
     return ESP_OK;
+}
+
+void wg1200_weather_forget_owner(void)
+{
+    if (s_state_mutex) {
+        xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    }
+    s_state.gps_valid = false;
+    s_state.gps_lat = 0.0;
+    s_state.gps_lon = 0.0;
+    /* The day's rain starts again from the station's next report; a warm restart doesn't bring it back. */
+    s_rain_rtc.daily_current_day_idx = -1;
+    s_rain_rtc.daily_station_id = 0;
+    s_rain_rtc.daily_baseline_cml = NAN;
+    s_rain_rtc.daily_accum_rollover = 0.0f;
+    s_rain_rtc.daily_precip_cached = 0.0f;
+    s_state.rain_daily_mm = 0.0f;
+    if (s_state_mutex) {
+        xSemaphoreGive(s_state_mutex);
+    }
 }
 
 void wg1200_weather_get_state(wg1200_weather_state_t *out)
@@ -1531,7 +1629,7 @@ esp_err_t wg1200_weather_set_region(wg1200_weather_region_t region)
     }
 
     nvs_handle_t h = 0;
-    if (nvs_open("wxm_weather", NVS_READWRITE, &h) == ESP_OK) {
+    if (nvs_open(WG1200_NS, NVS_READWRITE, &h) == ESP_OK) {
         nvs_set_u8(h, "region", (uint8_t)region);
         nvs_commit(h);
         nvs_close(h);
@@ -1539,7 +1637,7 @@ esp_err_t wg1200_weather_set_region(wg1200_weather_region_t region)
     return ESP_OK;
 }
 
-/* ── Gadget Commands: sensors.read & device.boot_weatherxm ───────────────── */
+/* ── sensors.read, and the console's >boot.weatherxm ───────────────────── */
 
 static void add_sensor_metric(cJSON *payload, const char *name, double val, const char *unit, double age_s)
 {
@@ -1550,6 +1648,17 @@ static void add_sensor_metric(cJSON *payload, const char *name, double val, cons
     cJSON_AddItemToObject(payload, name, m);
 }
 
+/* A reading the station's latest packet didn't carry is null, as on other boards. */
+static void add_outdoor_metric(cJSON *payload, uint16_t missing, uint16_t bit, const char *name,
+                               double val, const char *unit, double age_s)
+{
+    if (missing & bit) {
+        cJSON_AddNullToObject(payload, name);
+    } else {
+        add_sensor_metric(payload, name, val, unit, age_s);
+    }
+}
+
 cJSON *wg1200_weather_sensors_command(void)
 {
     wg1200_weather_state_t st;
@@ -1557,7 +1666,14 @@ cJSON *wg1200_weather_sensors_command(void)
     int64_t now_us = esp_timer_get_time();
 
     cJSON *resp = cJSON_CreateObject();
-    cJSON_AddBoolToObject(resp, "ok", st.bmp390_valid || st.outdoor_valid);
+    if (!st.bmp390_valid && !st.outdoor_valid) {
+        cJSON_AddBoolToObject(resp, "ok", false);
+        cJSON *error = cJSON_AddObjectToObject(resp, "error");
+        cJSON_AddStringToObject(error, "code", "no_readings");
+        cJSON_AddStringToObject(error, "message", "no sensor readings available yet");
+        return resp;
+    }
+    cJSON_AddBoolToObject(resp, "ok", true);
 
     cJSON *payload = cJSON_CreateObject();
     if (st.bmp390_valid) {
@@ -1566,25 +1682,23 @@ cJSON *wg1200_weather_sensors_command(void)
          * so its temperature reflects gateway PCB/enclosure heat rather than ambient room air. */
         add_sensor_metric(payload, "gateway_temperature", st.indoor_temp_c, "C", age_s);
         add_sensor_metric(payload, "barometric_pressure", st.indoor_pressure_hpa, "hPa", age_s);
-        add_sensor_metric(payload, "pressure", st.indoor_pressure_hpa, "hPa", age_s);
     }
 
     if (st.outdoor_valid) {
         double age_s = (double)(now_us - st.outdoor_updated_us) / 1e6;
-        add_sensor_metric(payload, "outdoor_temperature", st.outdoor_temp_c, "C", age_s);
-        add_sensor_metric(payload, "temperature", st.outdoor_temp_c, "C", age_s);
-        add_sensor_metric(payload, "outdoor_humidity", st.outdoor_humidity_pct, "%", age_s);
-        add_sensor_metric(payload, "humidity", st.outdoor_humidity_pct, "%", age_s);
-        add_sensor_metric(payload, "wind_speed", st.wind_speed_ms, "m/s", age_s);
-        add_sensor_metric(payload, "wind_gust", st.wind_gust_ms, "m/s", age_s);
-        add_sensor_metric(payload, "wind_direction", st.wind_dir_deg, "deg", age_s);
+        uint16_t m = st.outdoor_missing;
+        add_outdoor_metric(payload, m, WG1200_MISSING_TEMP, "outdoor_temperature", st.outdoor_temp_c, "C", age_s);
+        add_outdoor_metric(payload, m, WG1200_MISSING_HUMIDITY, "outdoor_humidity", st.outdoor_humidity_pct, "%", age_s);
+        add_outdoor_metric(payload, m, WG1200_MISSING_WIND, "wind_speed", st.wind_speed_ms, "m/s", age_s);
+        add_outdoor_metric(payload, m, WG1200_MISSING_GUST, "wind_gust", st.wind_gust_ms, "m/s", age_s);
+        add_outdoor_metric(payload, m, WG1200_MISSING_WIND_DIR, "wind_direction", st.wind_dir_deg, "deg", age_s);
         add_sensor_metric(payload, "rain_rate", st.rain_rate_mm_h, "mm/h", age_s);
         add_sensor_metric(payload, "rain_daily", st.rain_daily_mm, "mm", age_s);
-        add_sensor_metric(payload, "rain_accumulated", st.rain_accum_mm, "mm", age_s);
-        add_sensor_metric(payload, "uv_index", st.uv_index, "UVI", age_s);
-        add_sensor_metric(payload, "illuminance", st.illuminance_lux, "lx", age_s);
-        add_sensor_metric(payload, "solar_irradiance", st.solar_rad_wm2, "W/m2", age_s);
-        add_sensor_metric(payload, "station_battery", st.battery_mv, "mV", age_s);
+        add_outdoor_metric(payload, m, WG1200_MISSING_RAIN, "rain_accumulated", st.rain_accum_mm, "mm", age_s);
+        add_outdoor_metric(payload, m, WG1200_MISSING_UV, "uv_index", st.uv_index, "UVI", age_s);
+        add_outdoor_metric(payload, m, WG1200_MISSING_LIGHT, "illuminance", st.illuminance_lux, "lx", age_s);
+        add_outdoor_metric(payload, m, WG1200_MISSING_LIGHT, "solar_irradiance", st.solar_rad_wm2, "W/m2", age_s);
+        add_outdoor_metric(payload, m, WG1200_MISSING_BATTERY, "station_battery", st.battery_mv, "mV", age_s);
         add_sensor_metric(payload, "lora_rssi", st.rssi_dbm, "dBm", age_s);
         add_sensor_metric(payload, "lora_snr", st.snr_db, "dB", age_s);
     }
@@ -1607,53 +1721,69 @@ cJSON *wg1200_weather_sensors_command(void)
     return resp;
 }
 
-static void delayed_boot_wxm_cb(void *arg)
+static cJSON *boot_cmd_error(const char *code, const char *message)
 {
-    int target_subtype = (int)(intptr_t)arg;
-    wg1200_buzzer_beep(80);
-    if (target_subtype >= 0) {
-        const esp_partition_t *part = esp_partition_find_first(
-            ESP_PARTITION_TYPE_APP, (esp_partition_subtype_t)target_subtype, NULL);
-        if (part) {
-            wxm_boot_to_partition(part);
-            return;
-        }
-    }
-    wxm_boot_return_to_weatherxm();
+    cJSON *resp = cJSON_CreateObject();
+    cJSON_AddBoolToObject(resp, "ok", false);
+    cJSON *error = cJSON_AddObjectToObject(resp, "error");
+    cJSON_AddStringToObject(error, "code", code);
+    cJSON_AddStringToObject(error, "message", message);
+    return resp;
 }
 
 cJSON *wg1200_boot_weatherxm_command(const cJSON *params)
 {
-    int target_subtype = -1;
+    int requested_slot = 0; /* 0 = auto, 1 = factory, 2 = ota_0 */
     const cJSON *slot_item = params ? cJSON_GetObjectItemCaseSensitive(params, "slot") : NULL;
-    if (cJSON_IsString(slot_item) && slot_item->valuestring) {
+    if (slot_item && !cJSON_IsNull(slot_item)) {
+        if (!cJSON_IsString(slot_item) || !slot_item->valuestring) {
+            return boot_cmd_error("invalid_params", "slot must be 'ota_0' or 'factory'");
+        }
         if (strcmp(slot_item->valuestring, "factory") == 0) {
-            target_subtype = ESP_PARTITION_SUBTYPE_APP_FACTORY;
+            requested_slot = 1;
         } else if (strcmp(slot_item->valuestring, "ota_0") == 0) {
-            target_subtype = ESP_PARTITION_SUBTYPE_APP_OTA_0;
+            requested_slot = 2;
+        } else {
+            return boot_cmd_error("invalid_params", "slot must be 'ota_0' or 'factory'");
         }
     }
 
     wxm_boot_info_t info;
     wxm_boot_get_info(&info);
 
-    esp_timer_create_args_t t_args = {
-        .callback = delayed_boot_wxm_cb,
-        .arg = (void *)(intptr_t)target_subtype,
-        .name = "wxm_reboot",
-    };
-    esp_timer_handle_t t = NULL;
-    if (esp_timer_create(&t_args, &t) == ESP_OK) {
-        esp_timer_start_once(t, 400 * 1000); /* 400 ms so WebSocket response flushes cleanly */
+    const esp_partition_t *target_part = NULL;
+    const char *target_proj = "";
+    const char *target_ver = "";
+    if (requested_slot == 1) {
+        target_part = info.factory_part;
+        target_proj = info.factory_project;
+        target_ver = info.factory_version;
+    } else if (requested_slot == 2) {
+        target_part = info.ota0_part;
+        target_proj = info.ota0_project;
+        target_ver = info.ota0_version;
+    } else {
+        target_part = info.wxm_part;
+        target_proj = info.wxm_project;
+        target_ver = info.wxm_version;
+    }
+
+    if (!target_part) {
+        return boot_cmd_error("unavailable", "target WeatherXM partition has no bootable app image");
+    }
+    if (wxm_boot_to_partition(target_part) != ESP_OK) {
+        return boot_cmd_error("unavailable", "failed to schedule WeatherXM reboot");
     }
 
     cJSON *resp = cJSON_CreateObject();
     cJSON_AddBoolToObject(resp, "ok", true);
+    cJSON_AddStringToObject(resp, "boot_target", target_part->label);
     cJSON *payload = cJSON_CreateObject();
     cJSON_AddStringToObject(payload, "status", "rebooting_to_weatherxm");
-    cJSON_AddStringToObject(payload, "wxm_label", info.wxm_label);
-    cJSON_AddStringToObject(payload, "wxm_project", info.wxm_project);
-    cJSON_AddStringToObject(payload, "wxm_version", info.wxm_version);
+    cJSON_AddStringToObject(payload, "boot_target", target_part->label);
+    cJSON_AddStringToObject(payload, "wxm_label", target_part->label);
+    cJSON_AddStringToObject(payload, "wxm_project", target_proj);
+    cJSON_AddStringToObject(payload, "wxm_version", target_ver);
     cJSON_AddStringToObject(payload, "alt_label", info.alt_label);
     cJSON_AddStringToObject(payload, "alt_project", info.alt_project);
     cJSON_AddStringToObject(payload, "alt_version", info.alt_version);

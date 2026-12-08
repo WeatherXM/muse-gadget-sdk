@@ -48,6 +48,7 @@
 
 #include "muse_eink.h"
 #include "muse_eink_priv.h"
+#include "muse_eink_board.h"
 
 extern "C" {
 #include "muse_ble.h"
@@ -62,6 +63,7 @@ extern "C" {
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_ui.h"
+#include "muse_voice.h"
 #include "muse_wifi.h"
 }
 
@@ -73,6 +75,9 @@ using freeink::ui::BitmapMode;
 using freeink::ui::BitmapRef;
 using freeink::ui::InputSnapshot;
 using freeink::ui::TextStyle;
+
+const BoardRendering * __attribute__((weak)) board_rendering() { return nullptr; }
+static const BoardRendering *s_board_rendering;
 
 static const char *TAG = "muse_eink";
 
@@ -148,15 +153,18 @@ static void touch_sample(bool down, int16_t nx, int16_t ny)
     }
     if (down && !t.was_down) {
         t.epoch = s_presented_epoch.load();
-        /* As muse_ui.c's on_any_press. */
-        if (muse_board->touch_talk && muse_link_state() == MUSE_LINK_CONFIRM) {
-            muse_input_touch_talk(true);
-            muse_input_touch_talk(false);
+        bool waking = muse_state_asleep() || s_dark;
+        /* As muse_ui.c's on_any_press. The pairing prompt draws no Confirm
+         * control here: the whole screen is its Confirm, so on a touch board
+         * one tap confirms it (a first setup or a re-setup), never as the
+         * talk key's press. The waking touch never does. */
+        if (!waking && muse_link_state() == MUSE_LINK_CONFIRM && muse_board->touch) {
+            (void)muse_link_confirm_key_press();
         }
         muse_state_poke();
         t.swallow = false;
         t.mic = false;
-        if (muse_state_asleep() || s_dark) {
+        if (waking) {
             /* The waking touch only wakes, like the LVGL UI's sleep cover. */
             muse_state_set_asleep(false);
             t.swallow = true;
@@ -402,9 +410,11 @@ struct Face {
     bool answering;
     char caption[MUSE_CAPTION_MAX];
     char pair_title[24], pair_code[24], pair_hint[40];
+    bool confirm;           /* the card is Link's setup prompt */
     bool operator==(const Face &o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
 };
 static Face s_face, s_drawn;
+static unsigned s_prompt_presents;   /* presents since the frame that first showed Link's setup prompt */
 static uint32_t s_caption_version;
 static float s_level;
 
@@ -456,6 +466,10 @@ static void read_face(float now)
     f.mic = paired && (muse_board->audio_init || muse_board->mic_init);
 
     bool confirm = !b.passkey && muse_link_state() == MUSE_LINK_CONFIRM;
+    if (!confirm && muse_link_state() == MUSE_LINK_CONFIRM) {
+        muse_link_prompt_hidden();  /* the passkey replaced it on the card: disarmed */
+    }
+    f.confirm = confirm;   /* it arms once a presented frame shows it (ui_task) */
     if (confirm) {
         strlcpy(f.pair_title, "Pair with Muse app", sizeof(f.pair_title));
         if (muse_board->touch_talk || !muse_board->audio_init) {
@@ -707,6 +721,7 @@ static bool present_image(void)
         xSemaphoreGive(s_image_mutex);
         return false;
     }
+    if (s_board_rendering && s_board_rendering->invalidate) s_board_rendering->invalidate();
     uint8_t *fb = s_display.getFrameBuffer();
     size_t fb_len = (size_t)s_display.getDisplayWidthBytes() * s_display.getDisplayHeight();
     static uint8_t *planes;
@@ -792,6 +807,8 @@ static void on_image(const ActionEvent &, void *)
 
 static void present(void)
 {
+    if (s_board_rendering && s_board_rendering->present)
+        return s_board_rendering->present(s_need_clean.exchange(false));
     bool clean = s_need_clean.exchange(false) || ++s_fast_count >= CLEAN_EVERY;
     int64_t t = esp_timer_get_time();
     s_display.displayBuffer(clean ? EInkDisplay::FULL_REFRESH : EInkDisplay::FAST_REFRESH);
@@ -906,6 +923,7 @@ static void ui_task(void *arg)
         bool asleep = muse_state_asleep();
         if (asleep && !s_dark) {
             s_dark = true;
+            muse_link_prompt_hidden();   /* a setup prompt on a sleeping screen isn't on show: it arms again once awake */
             s_need_clean = true;
             draw(InputSnapshot{});
             continue;
@@ -961,14 +979,32 @@ static void ui_task(void *arg)
                 muse_state_mode(&mode_t);
                 muse_pose_t pose = {.mode = s_face.mode, .t = now, .mode_t = mode_t,
                                     .level = s_level, .happy = muse_state_happiness(), .working = 0};
+                if (pose.mode == MUSE_MODE_SPEAKING && muse_voice_reply_waiting()) pose.mode = MUSE_MODE_IDLE;
                 muse_pixel_render(&pose);
                 render_art(s_face.answering ? s_read.px : s_canvas_px);
                 redraw = true;
             }
         }
-        if (!redraw) continue;
-        s_drawn = s_face;
-        draw(InputSnapshot{});
+        bool presented = redraw;
+        if (redraw) {
+            s_drawn = s_face;
+            draw(InputSnapshot{});
+        } else if (!s_image_shown && s_board_rendering && s_board_rendering->present &&
+                   s_board_rendering->pending && s_board_rendering->pending()) {
+            s_board_rendering->present(false);
+            presented = true;
+        }
+        /* Link's setup prompt is on show once the panel refreshes that draw it are done: it arms here, after
+         * draw(), so a touch or key that went down before then never confirms it. A board that settles changed
+         * pixels over several presents has drawn it once nothing is pending or after that many presents. */
+        if (s_drawn.confirm && s_face.confirm) {
+            if (presented) s_prompt_presents++;
+            if (!s_board_rendering || !s_board_rendering->pending || !s_board_rendering->pending() ||
+                s_prompt_presents >= s_board_rendering->settle_presents)
+                muse_link_prompt_shown();
+        } else {
+            s_prompt_presents = 0;
+        }
     }
 }
 
@@ -1018,6 +1054,7 @@ using namespace muse_eink;
 
 extern "C" esp_err_t muse_ui_start(void)
 {
+    muse_link_set_prompt_ui();   /* the pairing card draws Link's prompt: each one arms once a frame shows it */
     if (!muse_board->touch_read) {
         ESP_LOGE(TAG, "a FreeInk board needs touch_read");
         return ESP_ERR_NOT_SUPPORTED;
@@ -1042,6 +1079,9 @@ extern "C" esp_err_t muse_ui_start(void)
     s_image_mutex = xSemaphoreCreateMutex();
     s_touch_q = xQueueCreate(32, sizeof(TouchEvent));
     if (!s_art || !s_art_rows || !s_image_mutex || !s_touch_q) return ESP_ERR_NO_MEM;
+
+    s_board_rendering = board_rendering();
+    if (s_board_rendering && s_board_rendering->begin) s_board_rendering->begin(&s_display);
 
     layout();
     static App app(target, target.deviceContext());
@@ -1076,6 +1116,32 @@ extern "C" void muse_eink_display_pause(bool pause)
 extern "C" bool muse_ui_dark(void)
 {
     return s_dark;
+}
+
+/* The LVGL UI's v1.0 home and its bench hooks (muse_ui.h): this UI has no
+ * screen hold region, no pages to go to by name, and nothing for a bench
+ * press to run on (muse_input.c's tap= / page= / ui.redraw= answer that). */
+extern "C" bool muse_ui_has_hold_region(void)
+{
+    return false;
+}
+
+extern "C" void muse_ui_goto(const char *page)
+{
+    (void)page;
+}
+
+extern "C" bool muse_ui_run_in_lvgl(void (*fn)(const char *arg), const char *arg)
+{
+    (void)fn;
+    (void)arg;
+    return false;
+}
+
+extern "C" void muse_ui_redraw_cost(int n, uint32_t *min_us, uint32_t *avg_us, uint32_t *max_us)
+{
+    (void)n;
+    *min_us = *avg_us = *max_us = 0;
 }
 
 extern "C" bool muse_ui_face_active(void)

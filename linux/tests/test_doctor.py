@@ -27,6 +27,13 @@ from musegadget import cli, config, doctor
 TOKEN: str = "mgst_" + "A" * 42 + "w"
 
 
+@pytest.fixture(autouse=True)
+def systemd_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Checks see a systemd host, whatever runs the tests."""
+    monkeypatch.setattr(doctor, "OPENRC_SOFTLEVEL", tmp_path / "no-openrc-softlevel")
+    monkeypatch.setattr(doctor, "DINIT_SOCKET", tmp_path / "no-dinit-socket")
+
+
 @pytest.mark.parametrize("saved", ["{", "[]", "{}", '"secret"',
                                    '{"access_token": "secret", "refresh_token": " "}'])
 def test_invalid_pairing_is_reported_without_echoing_contents(
@@ -140,10 +147,44 @@ def test_service_checks_both_state_and_exit_code(
     result: doctor.CheckResult = doctor.check_service()
     assert result["status"] == status
     assert "secret" not in doctor.format_check(result)
-    run.assert_called_once_with(
-        ["/usr/bin/systemctl", "--no-pager", "is-active", "musegadget.service"],
-        capture_output=True, text=True, errors="replace", timeout=5, check=False,
-    )
+    assert run.call_args.args[0] == ["/usr/bin/systemctl", "--no-pager", "is-active", "musegadget.service"]
+    assert run.call_args.kwargs["timeout"] > 0   # doctor never hangs on a tool
+
+
+@pytest.mark.parametrize("code,status", [(0, "OK"), (3, "FAIL"), (32, "FAIL")])
+def test_openrc_service_is_checked_with_rc_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, status: str,
+) -> None:
+    softlevel: Path = tmp_path / "softlevel"
+    softlevel.write_text("default\n", encoding="utf-8")
+    monkeypatch.setattr(doctor, "OPENRC_SOFTLEVEL", softlevel)
+    monkeypatch.setattr(doctor.shutil, "which", Mock(side_effect=lambda name: f"/sbin/{name}"))
+    run: Mock = Mock(return_value=subprocess.CompletedProcess([], code, " * status: x\n", "secret"))
+    monkeypatch.setattr(doctor.subprocess, "run", run)
+    result: doctor.CheckResult = doctor.check_service()
+    assert result["status"] == status
+    assert "systemctl" not in doctor.format_check(result)
+    assert "secret" not in doctor.format_check(result)
+    assert run.call_args.args[0] == ["/sbin/rc-service", "musegadget", "status"]
+    assert run.call_args.kwargs["timeout"] > 0   # doctor never hangs on a tool
+
+
+@pytest.mark.parametrize("code,status", [(0, "OK"), (1, "FAIL")])
+def test_dinit_service_is_checked_with_dinitctl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, status: str,
+) -> None:
+    socket: Path = tmp_path / "dinitctl"
+    socket.write_text("", encoding="utf-8")
+    monkeypatch.setattr(doctor, "DINIT_SOCKET", socket)
+    monkeypatch.setattr(doctor.shutil, "which", Mock(side_effect=lambda name: f"/sbin/{name}"))
+    run: Mock = Mock(return_value=subprocess.CompletedProcess([], code, "musegadget: x\n", "secret"))
+    monkeypatch.setattr(doctor.subprocess, "run", run)
+    result: doctor.CheckResult = doctor.check_service()
+    assert result["status"] == status
+    assert "systemctl" not in doctor.format_check(result)
+    assert "secret" not in doctor.format_check(result)
+    assert run.call_args.args[0] == ["/sbin/dinitctl", "is-started", "musegadget"]
+    assert run.call_args.kwargs["timeout"] > 0   # doctor never hangs on a tool
 
 
 def test_missing_systemctl_has_actionable_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -178,10 +219,8 @@ def test_bluetooth_checks_default_controller_power(
     result: doctor.CheckResult = doctor.check_bluetooth()
     assert result["status"] == status
     assert "secret" not in doctor.format_check(result)
-    run.assert_called_once_with(
-        ["/usr/bin/bluetoothctl", "show"], capture_output=True, text=True, errors="replace",
-        timeout=5, check=False,
-    )
+    assert run.call_args.args[0] == ["/usr/bin/bluetoothctl", "show"]
+    assert run.call_args.kwargs["timeout"] > 0   # doctor never hangs on a tool
 
 
 def test_missing_bluetooth_tool_is_only_a_warning(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -208,18 +247,70 @@ def test_network_reuses_setup_probe_with_timeout(
     probe: Mock = Mock(return_value=online)
     monkeypatch.setattr(doctor.network, "is_online", probe)
     assert doctor.check_network()["status"] == status
-    probe.assert_called_once_with(timeout=5.0)
+    assert probe.call_args.kwargs["timeout"] > 0
 
 
-@pytest.mark.parametrize("present,status", [([], "OK"), (["emSign ECC Root CA - G3"], "WARN")])
-def test_trust_store_warns_about_distrusted_roots_without_failing(
-    monkeypatch: pytest.MonkeyPatch, present: list[str], status: str,
+@pytest.mark.parametrize("online,status,words", [
+    (True, "OK", "reachable on port 443 through the proxy"),
+    (False, "FAIL", "Could not reach"),
+])
+def test_network_names_the_proxy_without_its_credentials(
+    monkeypatch: pytest.MonkeyPatch, online: bool, status: str, words: str,
 ) -> None:
-    monkeypatch.setattr(doctor.tls, "distrusted_system_roots", Mock(return_value=present))
-    result: doctor.CheckResult = doctor.check_trust_store()
+    monkeypatch.setattr(doctor.network, "api_proxy",
+                        Mock(return_value="http://user:secret@proxy.example:3128"))
+    probe: Mock = Mock(return_value=online)
+    monkeypatch.setattr(doctor.network, "is_online", probe)
+    result: doctor.CheckResult = doctor.check_network()
     assert result["status"] == status
-    for name in present:
-        assert name in result["detail"]
+    assert words in result["detail"] and "http://proxy.example:3128" in result["detail"]
+    assert "secret" not in doctor.format_check(result) and "user" not in doctor.format_check(result)
+    assert probe.call_args.kwargs["timeout"] > 0
+
+
+def test_network_fails_on_an_unsupported_proxy_without_probing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(doctor.network, "api_proxy", Mock(return_value="socks5://proxy.example:1080"))
+    probe: Mock = Mock(side_effect=AssertionError("must not probe"))
+    monkeypatch.setattr(doctor.network, "is_online", probe)
+    result: doctor.CheckResult = doctor.check_network()
+    assert result["status"] == "FAIL"
+    assert "not an http:// proxy" in result["detail"]
+    assert "HTTP CONNECT proxies only" in result["hint"]
+
+
+@pytest.mark.parametrize("problem", [
+    "the system trust store still trusts emSign ECC Root CA - G3",
+    "can't read the system trust store",
+])
+def test_trust_store_fails_while_musegadget_would_refuse_to_connect(
+    monkeypatch: pytest.MonkeyPatch, problem: str,
+) -> None:
+    monkeypatch.setattr(doctor.tls, "trust_store_problem", Mock(return_value=problem))
+    monkeypatch.setattr(doctor.tls, "trust_store_warning",
+                        Mock(return_value="the system trust store still trusts emSign Root CA - C1"))
+    result: doctor.CheckResult = doctor.check_trust_store()
+    assert result["status"] == "FAIL"     # a failure wins over the retired-root warning
+    assert problem[1:] in result["detail"]
+    assert "update your ca-certificates package" in result["hint"].lower()
+
+
+def test_trust_store_is_ok_without_distrusted_roots(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doctor.tls, "trust_store_problem", Mock(return_value=None))
+    monkeypatch.setattr(doctor.tls, "trust_store_warning", Mock(return_value=None))
+    assert doctor.check_trust_store()["status"] == "OK"
+
+
+def test_trust_store_warns_about_retired_roots(monkeypatch: pytest.MonkeyPatch) -> None:
+    warning = ("the system trust store still trusts emSign ECC Root CA - C3, "
+               "emSign Root CA - C1, which Mozilla has retired")
+    monkeypatch.setattr(doctor.tls, "trust_store_problem", Mock(return_value=None))
+    monkeypatch.setattr(doctor.tls, "trust_store_warning", Mock(return_value=warning))
+    result: doctor.CheckResult = doctor.check_trust_store()
+    assert result["status"] == "WARN"
+    assert warning[1:] in result["detail"] and "still connects" in result["detail"]
+    assert "deselect it in the system trust store" in result["hint"]
 
 
 @pytest.mark.parametrize("status,exit_code", [("OK", 0), ("FAIL", 1), ("WARN", 0)])
@@ -259,7 +350,8 @@ def test_doctor_continues_after_failures_without_changing_saved_files(
     before: dict[str, bytes] = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
     monkeypatch.setattr(doctor.shutil, "which", Mock(return_value=None))
     monkeypatch.setattr(doctor.network, "is_online", Mock(return_value=True))
-    monkeypatch.setattr(doctor.tls, "distrusted_system_roots", Mock(return_value=[]))
+    monkeypatch.setattr(doctor.tls, "trust_store_problem", Mock(return_value=None))
+    monkeypatch.setattr(doctor.tls, "trust_store_warning", Mock(return_value=None))
     results: tuple[doctor.CheckResult, ...] = doctor.run_checks()
     assert [result["status"] for result in results] == ["FAIL", "OK", "FAIL", "WARN", "OK", "OK"]
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before

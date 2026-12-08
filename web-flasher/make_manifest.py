@@ -16,12 +16,22 @@
 """Copy one board's flash images out of an ESP-IDF build directory and write
 an ESP Web Tools manifest for them.
 
-Usage: make_manifest.py BUILD_DIR OUT_DIR NAME VERSION
+Usage: make_manifest.py BUILD_DIR OUT_DIR NAME
+
+The manifest's version is the app image's own (its esp_app_desc_t, what the
+gadget reports as its version): the page reads the version back from the
+gadget after installing and says Done only if it matches.
 
 The images are flashed one by one at their own offsets, exactly like
 `idf.py flash`, rather than as a single merged image: a merged image would
 pad the gap where NVS lives with 0xFF and wipe the device's pairing and Wi-Fi
 settings on every update.
+
+WeatherXM fork: the WG1200 (OUT_DIR named wxm-wg1200, or a build with the
+dual-boot partition table) gets the non-destructive dual-boot layout instead:
+only the partition table, an otadata that selects ota_1, and the signed app
+in ota_1. Its bootloader, certificates, NVS and stock WeatherXM firmware are
+never written. boards.json marks it "erase": false, so the page never erases.
 """
 
 import binascii
@@ -57,6 +67,26 @@ def partitions_end(table):
     return end
 
 
+# esp_app_desc_t follows the image header (24 bytes) and the first segment's
+# header (8 bytes): its magic word, then version[32] 16 bytes in.
+APP_DESC_OFFSET = 24 + 8
+APP_DESC_MAGIC = 0xABCD5432
+
+
+def app_version(image):
+    """The version in an ESP-IDF app image's description."""
+    if len(image) < APP_DESC_OFFSET + 48 or image[0] != 0xE9:
+        raise ValueError("not an ESP-IDF app image")
+    (magic,) = struct.unpack_from("<I", image, APP_DESC_OFFSET)
+    if magic != APP_DESC_MAGIC:
+        raise ValueError("the app image has no app description")
+    raw = image[APP_DESC_OFFSET + 16:APP_DESC_OFFSET + 48]
+    version = raw.split(b"\0", 1)[0].decode("ascii")
+    if not version:
+        raise ValueError("the app image has no version")
+    return version
+
+
 def make_otadata_ota1() -> bytes:
     """Construct an 8 KB otadata image that selects ota_1 (seq=2, VALID)."""
     def make_entry(seq: int) -> bytes:
@@ -80,47 +110,47 @@ def is_wg1200_dualboot(build: Path, out: Path) -> bool:
 
 
 def main():
-    if len(sys.argv) != 5:
+    if len(sys.argv) != 4:
         sys.exit(__doc__)
-    build, out, name, version = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+    build, out, name = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 
     args = json.loads((build / "flasher_args.json").read_text())
+    version = app_version((build / args["app"]["file"]).read_bytes())
     chip = args["extra_esptool_args"]["chip"]
 
     out.mkdir(parents=True, exist_ok=True)
     table = (build / args["partition-table"]["file"]).read_bytes()
 
     if is_wg1200_dualboot(build, out):
-        # Safe non-destructive dual-boot layout for WeatherXM WG1200:
-        # Never touch bootloader (0x0), esp_secure_cert (0xD000), nvs (0xF000),
-        # factory (0x20000), ota_0 (0x420000), nvs_key (0xC20000), or spiffs (0xC21000).
-        pt_src = build / args["partition-table"]["file"]
-        app_src = build / args["app"]["file"]
-        shutil.copyfile(pt_src, out / "partition-table.bin")
+        # Never touch the bootloader (0x0), esp_secure_cert (0xD000), nvs
+        # (0xF000), factory (0x20000), ota_0 (0x420000), nvs_key (0xC20000)
+        # or spiffs (0xC21000). The app copied is whatever the build's
+        # flasher_args.json names: sign it before running this.
+        shutil.copyfile(build / args["partition-table"]["file"], out / "partition-table.bin")
         (out / "otadata_ota1.bin").write_bytes(make_otadata_ota1())
-        shutil.copyfile(app_src, out / "muse-gadget.bin")
+        shutil.copyfile(build / args["app"]["file"], out / "muse-gadget.bin")
         parts = [
             {"path": "partition-table.bin", "offset": 0xC000},
             {"path": "otadata_ota1.bin", "offset": 0x13000},
             {"path": "muse-gadget.bin", "offset": 0x820000},
         ]
-        prompt_erase = False
     else:
         parts = []
         for offset, file in sorted(args["flash_files"].items(), key=lambda kv: int(kv[0], 16)):
             dest = Path(file).name
             shutil.copyfile(build / file, out / dest)
             parts.append({"path": dest, "offset": int(offset, 16)})
-        prompt_erase = True
 
     manifest = {
         "name": name,
         "version": version,
-        # Offer to erase on first install (except dual-boot boards where erase is forbidden);
-        # updates keep pairing and Wi-Fi.
-        "new_install_prompt_erase": prompt_erase,
-        # Muse firmware does not speak Improv Serial; skip the pre/post-install
-        # Improv probe so the port is clean for flashing and closes immediately for >sdk_token.
+        # Offer to erase on first install; updates keep pairing and Wi-Fi.
+        # Keep it true for every board: false makes ESP Web Tools erase
+        # without asking. A board that must never be erased says so in
+        # boards.json ("erase": false), and the page skips its erase.
+        "new_install_prompt_erase": True,
+        # The firmware doesn't speak Improv: don't wait for it, so the port
+        # is the page's for its version reads.
         "new_install_improv_wait_time": 0,
         # Not ESP Web Tools': the page refuses boards with less flash.
         "min_flash_bytes": partitions_end(table),
