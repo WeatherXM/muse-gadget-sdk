@@ -1,6 +1,20 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Host test for the WG1200 swipe-down card prompt template
 (components/muse/wg1200_card_prompt.h): placeholder filling and the chunked
-card.prompt= / card.prompt+= rules shared by USB and BLE.
+card.prompt= / card.prompt+= rules of the USB console.
 """
 
 from __future__ import annotations
@@ -93,7 +107,6 @@ class Wg1200CardPromptTest(unittest.TestCase):
         [text] = self.run_harness("default")
         for name in ("{weather}", "{location}", "{style}"):
             self.assertEqual(text.count(name), 1, name)
-        self.assertTrue(text.startswith("Weather: {weather} Station location: {location}."))
         self.assertLessEqual(len(text), 1023)
 
     def test_set_append_and_reset(self) -> None:

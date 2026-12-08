@@ -1,6 +1,22 @@
 /*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
  * WeatherXM WG1200 swipe-down card prompt template, kept in muse_nvs
- * (namespace "wxm_weather", key "card_prompt"). See wg1200_card_prompt.h.
+ * (WG1200_NS, WG1200_KEY_CARD_PROMPT). See wg1200_card_prompt.h.
  */
 
 #include "wg1200_card_prompt.h"
@@ -9,12 +25,13 @@
 #include <stdlib.h>
 
 #include "esp_log.h"
+#include "muse_owner_keys.h"
 #include "nvs.h"
 
 static const char *TAG = "wg1200_prompt";
 
-#define NVS_NS "wxm_weather"
-#define NVS_KEY "card_prompt"
+#define NVS_NS WG1200_NS
+#define NVS_KEY WG1200_KEY_CARD_PROMPT
 
 /* The stored template, or "" when none is (then the default applies). */
 static void load_custom(char *out, size_t cap)

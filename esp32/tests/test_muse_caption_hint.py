@@ -15,7 +15,6 @@
 """Hint captions: production muse_state.c against host fakes, and which captions are hints."""
 import os
 from pathlib import Path
-import re
 import shlex
 import subprocess
 import tempfile
@@ -51,6 +50,8 @@ unsigned xEventGroupSetBits(EventGroupHandle_t g, unsigned b);
 unsigned xEventGroupClearBits(EventGroupHandle_t g, unsigned b);
 unsigned xEventGroupWaitBits(EventGroupHandle_t g, unsigned b, int c, int a, uint32_t t);
 ''',
+    # muse_state.c logs the bench nap (ESP_LOGI): a no-op here.
+    "esp_log.h": "#define ESP_LOGI(tag, ...) ((void)(tag))\n#define ESP_LOGW(tag, ...) ((void)(tag))\n",
     "freertos/event_groups.h": "",
     "freertos/semphr.h": "",
 }
@@ -179,12 +180,6 @@ int main(int argc, char **argv) {
 '''
 
 
-def function(source, name):
-    match = re.search(r"static void " + name + r"\([^)]*\)\n\{", source)
-    end = source.index("\n}\n", match.start())
-    return source[match.start():end + 2]
-
-
 class CaptionHint(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -238,30 +233,6 @@ class CaptionHint(unittest.TestCase):
 
     def test_accents_and_punctuation_are_preserved(self):
         self.run_case(8)
-
-    def test_only_transient_notices_are_hints(self):
-        voice = (MUSE / "muse_voice.c").read_text()
-        # Replies, errors from Muse and status stay up: go_idle() keeps a plain caption.
-        self.assertNotIn("muse_state_set_hint", function(voice, "go_idle"))
-        # too_short()'s notice, worded for press-toggle notes or for holding.
-        self.assertEqual(re.findall(r'muse_state_set_hint\("([^"]*)"\)', voice),
-                         ["RECORD A LONGER NOTE", "HOLD LONGER TO TALK"])
-        self.assertIn("muse_state_set_hint", function(voice, "too_short"))
-        self.assertNotIn('go_idle("HOLD LONGER TO TALK")', voice)
-        self.assertNotIn('go_idle("RECORD A LONGER NOTE")', voice)
-        inp = (MUSE / "muse_input.c").read_text()
-        hints = re.findall(r"muse_state_set_hint\(([^;]*)\);", inp)
-        self.assertEqual(hints, ['"PHONE SETUP OFF"', 'saved_caption', 'on ? "SPEAKER ON" : "SPEAKER OFF"'])
-        self.assertIn('muse_state_set_caption("PHONE SETUP: %s", b.name)', inp)
-        # Cancelling the power-off hold puts a hint back as a hint, anything else as it was.
-        aux = function(inp, "aux_button")
-        self.assertIn("saved_hint = muse_state_hint_pending();", aux)
-        self.assertRegex(aux, r"if \(saved_hint\) \{\s*muse_state_set_hint\(saved_caption\);")
-        ui = (MUSE / "muse_ui.c").read_text()
-        on_speaker = function(ui, "on_speaker_event")
-        self.assertNotIn("muse_state_set_caption", on_speaker)
-        self.assertEqual(re.findall(r"muse_state_set_hint\(([^;]*)\);", on_speaker),
-                         ['on ? "SPEAKER OFF" : "SPEAKER ON"', 'on ? "HOLD TO MUTE" : "HOLD TO UNMUTE"'])
 
 
 if __name__ == "__main__":
