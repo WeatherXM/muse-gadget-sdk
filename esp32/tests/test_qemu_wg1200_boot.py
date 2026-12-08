@@ -119,9 +119,10 @@ NO_HARDWARE = [
     "Rebooting...",
 ]
 FULL = ROM + BOOTLOADER_LOG + LOADED + APP_START + APP_MAIN + MUSE_INIT + NO_HARDWARE
-# The release image in QEMU: its QIO flash reads come back wrong, so the
-# startup's look for its own signature stops it before app_main.
+# The release image in QEMU: the app can't read its own image back from flash,
+# so the startup's look for its own signature stops it before app_main.
 RELEASE_IN_QEMU = ROM + BOOTLOADER_LOG + LOADED + APP_START + [
+    "E (199) secure_boot_v2: Error reading metadata from running app (err=0x2002)",
     "E (199) secure_boot_v2: No signatures were found for the running app",
     "E (200) secure_boot: This app is not signed, but check signature on update is enabled in config. "
     "It won't be possible to verify any update.",

@@ -34,12 +34,13 @@ The emulated machine has no WG1200 peripherals: after muse-init the board
 driver finds no PCA9535 I/O expander and stops the boot. That stop, and only
 that one, is not a failure; a CPU exception anywhere is.
 
-What QEMU can't run: the release image reads flash in QIO mode and runs from
-PSRAM, and the emulated flash answers those reads wrongly, so its startup stops
-at ESP-IDF's check of the app's own signature. Boot the release image with
-`--until app-start` (the whole boot chain) and the QEMU build
-(devices/sdkconfig.muse-wxm-wg1200-qemu: the same source, DIO flash, no
-execution from PSRAM) with `--until muse-init`.
+What QEMU can't run: the release image reads flash in QIO mode and runs its
+code from PSRAM. In the emulator such an app cannot read its own image back
+from flash, so its startup stops at ESP-IDF's check of the app's own signature
+(which of the two settings the emulator gets wrong has not been separated).
+Boot the release image with `--until app-start` (the whole boot chain) and the
+QEMU build (devices/sdkconfig.muse-wxm-wg1200-qemu: the same source, DIO flash,
+no execution from PSRAM) with `--until muse-init`.
 
     tools/qemu_wg1200_boot.py --build-dir build-muse-wxm-wg1200 --until app-start
     tools/qemu_wg1200_boot.py --build-dir build-muse-wxm-wg1200-qemu
@@ -538,8 +539,9 @@ def main(argv: list[str] | None = None) -> int:
             log(f"booting in {qemu} (up to {args.timeout:.0f} s, until `{args.until}`)")
             text, own = run_qemu(cmd, uart_path, args.until, args.timeout)
         args.log.parent.mkdir(parents=True, exist_ok=True)
-        args.log.write_text(first_boot(text))
-        log(f"UART0 log of the first boot: {args.log} ({len(first_boot(text).splitlines())} lines)")
+        saved = first_boot(text).replace("\0", "")     # the Wi-Fi library prints one: keep the log plain text
+        args.log.write_text(saved)
+        log(f"UART0 log of the first boot: {args.log} ({len(saved.splitlines())} lines)")
         if not text.strip():
             raise BootError(f"QEMU printed nothing on UART0. Its own output:\n{own[-2000:]}")
         return report(check_boot_log(text, args.until), args.until)

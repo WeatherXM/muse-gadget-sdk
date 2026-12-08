@@ -188,7 +188,7 @@ jobs:
               apt-get install -y -qq --no-install-recommends libgcrypt20 libglib2.0-0 libpixman-1-0 libsdl2-2.0-0 libslirp0 > /dev/null || exit 1
               python "$IDF_PATH/tools/idf_tools.py" --non-interactive install qemu-xtensa > /tmp/qemu-install.log 2>&1 || { tail -20 /tmp/qemu-install.log; exit 1; }
               rc=0
-              echo "== The release image (to the app start: QEMU cannot run its QIO flash reads)"
+              echo "== The release image (to the app start: QEMU does not run it further)"
               python esp32/tools/qemu_wg1200_boot.py \
                 --bootloader out/qemu/bootloader.bin --partition-table out/release/partition-table.bin \
                 --otadata out/release/otadata_ota1.bin --app out/qemu/muse-gadget.bin \
@@ -318,7 +318,7 @@ jobs:
             echo
             echo "### Boot check (ESP32-S3 QEMU)"
             echo
-            echo "\`wg1200_qemu_boot_release_image.log\`: this release's image in \`qemu-system-xtensa -M esp32s3\`, from the ROM through the bootloader, the dual-boot partition table and the load from \`ota_1\` to the app's start. The emulator cannot run the image's QIO flash reads, so that boot is checked no further."
+            echo "\`wg1200_qemu_boot_release_image.log\`: this release's image in \`qemu-system-xtensa -M esp32s3\`, from the ROM through the bootloader, the dual-boot partition table and the load from \`ota_1\` to the app's start. The emulator does not run this image's flash setup (QIO reads, code run from PSRAM) any further, so that boot is checked no further."
             echo
             echo "\`wg1200_qemu_boot.log\`: the same source built for the emulator (DIO flash, code in flash), booted into Muse until the board driver looks for the WG1200's I/O expander, which the emulated machine does not have. Neither boot involves a real unit."
             echo

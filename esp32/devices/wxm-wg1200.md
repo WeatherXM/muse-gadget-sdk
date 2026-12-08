@@ -150,8 +150,9 @@ tools/qemu_wg1200_boot.py --build-dir build-muse-wxm-wg1200 --until app-start
 tools/qemu_wg1200_boot.py --build-dir build-muse-wxm-wg1200-qemu
 ```
 
-The emulator does not run the release image past the app's start: its QIO flash
-reads come back wrong, so the startup does not find the image's signature. The
+The emulator does not run the release image past the app's start: built with
+QIO flash reads and code run from PSRAM, the app cannot read its own image back
+from flash there, so its startup does not find the image's signature. The
 second command boots the same source built with
 `devices/sdkconfig.muse-wxm-wg1200-qemu` (DIO flash, code kept in flash) into
 Muse, up to the board driver's look for the PCA9535 I/O expander, which the
