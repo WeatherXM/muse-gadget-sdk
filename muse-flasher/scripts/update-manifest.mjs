@@ -87,12 +87,12 @@ function imageFields(info) {
 
 const museInfo = computeFileInfo('/firmware/muse/muse-gadget.bin');
 const ptInfo = computeFileInfo('/firmware/muse/partition-table.bin');
-const wxm0839Info = computeFileInfo('/firmware/weatherxm/fw_release_0.8.39-g80c3a1c-signed.bin');
+const wxm094Info = computeFileInfo('/firmware/weatherxm/fw_release_0.9.4-g68681d6-signed.bin');
 const wxm0834Info = computeFileInfo('/firmware/weatherxm/fw_release_0.8.34-g86b609b-signed.bin');
 const wxm062Info = computeFileInfo('/firmware/weatherxm/fw_release_0.6.2-g8f4dca2-signed.bin');
 
 const signingKeys = new Set(
-  [museInfo, wxm0839Info, wxm0834Info, wxm062Info].map((info) => info.signingKeyDigest),
+  [museInfo, wxm094Info, wxm0834Info, wxm062Info].map((info) => info.signingKeyDigest),
 );
 if (signingKeys.size !== 1 || signingKeys.has('')) {
   console.warn(
@@ -153,20 +153,20 @@ const manifest = {
     weatherxm: {
       id: 'weatherxm',
       name: 'WeatherXM Official Firmware (Latest)',
-      shortName: 'WeatherXM v0.8.39',
+      shortName: 'WeatherXM v0.9.4',
       tagline: 'Official WeatherXM M5 WG1200 Gateway Firmware',
       description:
-        'Official factory-signed WeatherXM WG1200 station gateway firmware (v0.8.39). Installs to ota_0 (0x420000) and boots directly into WeatherXM while preserving Muse in ota_1.',
-      version: wxm0839Info.version || '0.8.39-g80c3a1c',
-      projectName: wxm0839Info.projectName || 'm5_gateway_production',
-      idfVersion: wxm0839Info.idfVersion || 'v5.1.2-dirty',
-      compileDate: wxm0839Info.compileDate || 'Feb 19 2026',
-      compileTime: wxm0839Info.compileTime || '13:01:28',
-      file: '/firmware/weatherxm/fw_release_0.8.39-g80c3a1c-signed.bin',
-      ...imageFields(wxm0839Info),
+        'Official factory-signed WeatherXM WG1200 station gateway firmware (v0.9.4). Installs to ota_0 (0x420000) and boots directly into WeatherXM while preserving Muse in ota_1.',
+      version: wxm094Info.version || '0.9.4-g68681d6',
+      projectName: wxm094Info.projectName || 'm5_gateway_production',
+      idfVersion: wxm094Info.idfVersion || 'v5.1.2-dirty',
+      compileDate: wxm094Info.compileDate || 'Feb 19 2026',
+      compileTime: wxm094Info.compileTime || '13:01:28',
+      file: '/firmware/weatherxm/fw_release_0.9.4-g68681d6-signed.bin',
+      ...imageFields(wxm094Info),
       targetPartition: 'ota_0',
       targetOffset: 4325376,
-      signed: wxm0839Info.hasSignatureBlock,
+      signed: wxm094Info.hasSignatureBlock,
       requiresDualBootPartitionTable: false,
       notes: [
         'Signed with WG1200 Secure Boot V2 key',
