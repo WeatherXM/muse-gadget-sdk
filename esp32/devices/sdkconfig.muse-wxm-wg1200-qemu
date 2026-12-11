@@ -14,14 +14,13 @@
 
 # The WeatherXM WG1200's Muse build for Espressif's ESP32-S3 QEMU
 # (tools/qemu_wg1200_boot.py): the same source and partition layout, without
-# the release build's QIO flash reads and execution from PSRAM. Not for a unit:
+# the hardware build's QIO flash reads and execution from PSRAM. Not for a unit:
 # load after devices/sdkconfig.muse-wxm-wg1200.
 #
 # With both, the app in the emulator can't read its own image back from flash
 # ("Error reading metadata from running app"), so its startup stops at the
 # check of its own signature. With neither it boots into Muse; which one the
-# emulator gets wrong hasn't been separated. WeatherXM's own QEMU firmware
-# makes the same two changes.
+# emulator gets wrong hasn't been separated.
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=n
 CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 # Code and constants stay in flash instead of being copied to PSRAM.

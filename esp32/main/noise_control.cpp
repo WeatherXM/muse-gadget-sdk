@@ -61,6 +61,7 @@
 extern "C" {
 #include "cJSON.h"
 #include "config_store.h"
+#include "identity.h"
 #include "led_status.h"
 #include "muse_bootguard.h"
 #include "session_image_core.h"
@@ -1972,6 +1973,9 @@ static void add_register_metadata_string(cJSON **metadata, cJSON *params,
 }
 
 static char *build_register_json(void) {
+    // No id the credentials are for (identity_paired_node_id()): registering under another would name the wrong
+    // device, so none goes out (the caller logs it).
+    if (!s_node_id[0]) return NULL;
     char wifi_ssid[sizeof(s_wifi_ssid)];
     copy_wifi_ssid(wifi_ssid, sizeof(wifi_ssid));
 
@@ -3597,6 +3601,11 @@ static session_result_t run_session(stack_monitor_t *stack) {
         s_register_rejected = false;
         s_heartbeat_registered = false;
         char *reg_json = build_register_json();
+        if (!reg_json && !s_node_id[0]) {
+            ESP_LOGE(TAG, "no node id to register with");
+            end_reason = "no node id";
+            goto cleanup;
+        }
         if (!reg_json) {
             ESP_LOGE(TAG, "could not build link.register: int=%u/%u dma=%u/%u",
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -4423,9 +4432,13 @@ static bool ble_session_begin(ble_link &link, uint32_t id) {
     s_register_acked = false;
     s_register_rejected = false;
     s_heartbeat_registered = false;
+    // The id the stored tokens are for, read again when the last read couldn't (a boot's included): the session
+    // registers once the store reads.
+    if (!s_node_id[0]) noise_ctrl_set_node_id(identity_paired_node_id());
     char *reg_json = build_register_json();
     if (!reg_json) {
-        ESP_LOGE(MG_SESSION_TAG, "device session: could not build link.register");
+        ESP_LOGE(MG_SESSION_TAG, "device session: %s", s_node_id[0] ? "could not build link.register"
+                                                                  : "no node id to register with");
         return false;
     }
     link.control_tx = {reg_json, strlen(reg_json), 0, false, link.session_generation};
@@ -5181,9 +5194,9 @@ extern "C" void noise_ctrl_set_power_save(bool on) {
 }
 
 extern "C" void noise_ctrl_set_node_id(const char *node_id) {
-    if (!node_id || !*node_id || strncmp(s_node_id, node_id, sizeof(s_node_id)) == 0) return;
-    // Changes only when a setup commits (stores new credentials); a
-    // registration then follows.
+    if (!node_id || strncmp(s_node_id, node_id, sizeof(s_node_id)) == 0) return;
+    // Changes when a setup commits (stores new credentials), a registration then following, or to "" while the
+    // id the credentials are for can't be read (none registers).
     snprintf(s_node_id, sizeof(s_node_id), "%s", node_id);
 }
 
@@ -5203,6 +5216,13 @@ extern "C" void noise_ctrl_set_host(const char *host) {
     if (!allowed) ESP_LOGW(TAG, "Noise host not allowed in this build; using the default");
     snprintf(s_noise_host, sizeof(s_noise_host), "%s",
              allowed && host && *host ? host : NOISE_DEFAULT_HOST);
+}
+
+// The cached VM token, wiped before it's freed. Under s_connect_mutex.
+static void drop_auth_token(void) {
+    if (s_auth_token) device_key_wipe(s_auth_token, strlen(s_auth_token));
+    free(s_auth_token);
+    s_auth_token = nullptr;
 }
 
 extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
@@ -5227,7 +5247,7 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
     strncpy(s_vm_id, vm_id, sizeof(s_vm_id) - 1);
     s_vm_id[sizeof(s_vm_id) - 1] = '\0';
     store_wifi_ssid(network_ssid);
-    free(s_auth_token);
+    drop_auth_token();
     s_auth_token = strdup(auth_token);
 
     s_running = true;
@@ -5265,11 +5285,13 @@ extern "C" bool noise_ctrl_reconnect(const char *network_ssid) {
     char *token = s_auth_token ? strdup(s_auth_token) : nullptr;
     xSemaphoreGive(s_connect_mutex);
     bool ok = token && noise_ctrl_connect(vm_id, token, network_ssid);
+    if (token) device_key_wipe(token, strlen(token));
     free(token);
     return ok;
 }
 
-extern "C" void noise_ctrl_disconnect(void) {
+// forget: the VM and token go too, so noise_ctrl_reconnect() has nothing to start.
+static void end_session(bool forget) {
     if (!s_connect_mutex) return;
     xSemaphoreTake(s_connect_mutex, portMAX_DELAY);
     s_running = false;
@@ -5289,7 +5311,19 @@ extern "C" void noise_ctrl_disconnect(void) {
             cJSON_Delete(stale.result);
         }
     }
+    if (forget) {
+        s_vm_id[0] = '\0';
+        drop_auth_token();
+    }
     xSemaphoreGive(s_connect_mutex);
+}
+
+extern "C" void noise_ctrl_disconnect(void) {
+    end_session(false);
+}
+
+extern "C" void noise_ctrl_forget(void) {
+    end_session(true);
 }
 
 extern "C" bool noise_ctrl_is_connected(void) {
