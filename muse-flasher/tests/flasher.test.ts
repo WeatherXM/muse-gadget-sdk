@@ -48,19 +48,19 @@ describe('WG1200 Dual-Boot Flasher Core', () => {
     expect(sigCheck.errors).toEqual([]);
   });
 
-  it('parses real signed WeatherXM v0.9.5 binary header and verifies Secure Boot V2 signature', () => {
+  it('parses real signed WeatherXM v0.9.6 binary header and verifies Secure Boot V2 signature', () => {
     const wxmPath = path.join(
       publicDir,
       'firmware',
       'weatherxm',
-      'fw_release_0.9.5-gd508647-signed.bin',
+      'fw_release_0.9.6-g9c4b41b-signed.bin',
     );
     const wxmBytes = new Uint8Array(fs.readFileSync(wxmPath));
 
     const desc = parseAppDescriptor(wxmBytes.subarray(0, 512));
     expect(desc.valid).toBe(true);
     expect(desc.flavor).toBe('weatherxm');
-    expect(desc.version).toContain('0.9.5');
+    expect(desc.version).toContain('0.9.6');
 
     const sigCheck = verifySignedAppBinary(wxmBytes);
     expect(sigCheck.valid).toBe(true);

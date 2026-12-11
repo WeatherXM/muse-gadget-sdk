@@ -87,10 +87,10 @@ function imageFields(info) {
 
 const museInfo = computeFileInfo('/firmware/muse/muse-gadget.bin');
 const ptInfo = computeFileInfo('/firmware/muse/partition-table.bin');
-const wxm095Info = computeFileInfo('/firmware/weatherxm/fw_release_0.9.5-gd508647-signed.bin');
+const wxm096Info = computeFileInfo('/firmware/weatherxm/fw_release_0.9.6-g9c4b41b-signed.bin');
 
 const signingKeys = new Set(
-  [museInfo, wxm095Info].map((info) => info.signingKeyDigest),
+  [museInfo, wxm096Info].map((info) => info.signingKeyDigest),
 );
 if (signingKeys.size !== 1 || signingKeys.has('')) {
   console.warn(
@@ -151,20 +151,20 @@ const manifest = {
     weatherxm: {
       id: 'weatherxm',
       name: 'WeatherXM Official Firmware (Latest)',
-      shortName: 'WeatherXM v0.9.5',
+      shortName: 'WeatherXM v0.9.6',
       tagline: 'Official WeatherXM M5 WG1200 Gateway Firmware',
       description:
-        'Official factory-signed WeatherXM WG1200 station gateway firmware (v0.9.5). Installs to ota_0 (0x420000) and boots directly into WeatherXM while preserving Muse in ota_1.',
-      version: wxm095Info.version || '0.9.5-gd508647',
-      projectName: wxm095Info.projectName || 'm5_gateway_production',
-      idfVersion: wxm095Info.idfVersion || 'v6.0.1',
-      compileDate: wxm095Info.compileDate || 'Dec 11 2026',
-      compileTime: wxm095Info.compileTime || '21:21:00',
-      file: '/firmware/weatherxm/fw_release_0.9.5-gd508647-signed.bin',
-      ...imageFields(wxm095Info),
+        'Official factory-signed WeatherXM WG1200 station gateway firmware (v0.9.6). Installs to ota_0 (0x420000) and boots directly into WeatherXM while preserving Muse in ota_1.',
+      version: wxm096Info.version || '0.9.6-g9c4b41b',
+      projectName: wxm096Info.projectName || 'm5_gateway_production',
+      idfVersion: wxm096Info.idfVersion || 'v6.0.1',
+      compileDate: wxm096Info.compileDate || 'Dec 11 2026',
+      compileTime: wxm096Info.compileTime || '21:21:00',
+      file: '/firmware/weatherxm/fw_release_0.9.6-g9c4b41b-signed.bin',
+      ...imageFields(wxm096Info),
       targetPartition: 'ota_0',
       targetOffset: 4325376,
-      signed: wxm095Info.hasSignatureBlock,
+      signed: wxm096Info.hasSignatureBlock,
       requiresDualBootPartitionTable: false,
       notes: [
         'Signed with WG1200 Secure Boot V2 key',
