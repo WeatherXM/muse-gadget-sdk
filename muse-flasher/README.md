@@ -12,7 +12,7 @@ Built with **Astro 5**, **Tailwind CSS**, **TypeScript** and a **Cloudflare Work
 
 ### Step 1 — USB Firmware Studio (`esptool-js` over Web Serial)
 - **Dual-boot layout**:
-  - `ota_0` (`0x00420000`, 4 MB): **WeatherXM Official** (`v0.9.4`, `v0.8.34`, `v0.6.2`, RSA-3072 signed)
+  - `ota_0` (`0x00420000`, 4 MB): **WeatherXM Official** (`v0.9.5`, RSA-3072 signed)
   - `ota_1` (`0x00820000`, 4 MB): **Muse Gadget OS** (`muse-gadget.bin`, RSA-3072 signed)
   - `muse_nvs` (`0x00F21000`, 64 KB): Muse's own NVS for its credentials
 - **Signature check before writing**: each image's Secure Boot V2 block is parsed, its image digest checked, its RSA-PSS signature verified with WebCrypto, and its signing key compared with the manifest's key digest.
