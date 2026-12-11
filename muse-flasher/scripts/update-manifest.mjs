@@ -88,11 +88,9 @@ function imageFields(info) {
 const museInfo = computeFileInfo('/firmware/muse/muse-gadget.bin');
 const ptInfo = computeFileInfo('/firmware/muse/partition-table.bin');
 const wxm094Info = computeFileInfo('/firmware/weatherxm/fw_release_0.9.4-g68681d6-signed.bin');
-const wxm0834Info = computeFileInfo('/firmware/weatherxm/fw_release_0.8.34-g86b609b-signed.bin');
-const wxm062Info = computeFileInfo('/firmware/weatherxm/fw_release_0.6.2-g8f4dca2-signed.bin');
 
 const signingKeys = new Set(
-  [museInfo, wxm094Info, wxm0834Info, wxm062Info].map((info) => info.signingKeyDigest),
+  [museInfo, wxm094Info].map((info) => info.signingKeyDigest),
 );
 if (signingKeys.size !== 1 || signingKeys.has('')) {
   console.warn(
@@ -172,52 +170,6 @@ const manifest = {
         'Signed with WG1200 Secure Boot V2 key',
         'Preserves existing device identity, LoRa calibration, and Wi-Fi credentials',
         'Installs to ota_0 (0x420000) without touching Muse in ota_1 (0x820000)',
-      ],
-    },
-    weatherxm_0_8_34: {
-      id: 'weatherxm_0_8_34',
-      name: 'WeatherXM Official Firmware (v0.8.34)',
-      shortName: 'WeatherXM v0.8.34',
-      tagline: 'Previous stable WeatherXM M5 WG1200 Gateway release',
-      description:
-        'Official signed WeatherXM WG1200 gateway firmware v0.8.34. Useful if you need to roll back to an earlier release.',
-      version: wxm0834Info.version || '0.8.34-g86b609b',
-      projectName: wxm0834Info.projectName || 'm5_gateway_production',
-      idfVersion: wxm0834Info.idfVersion || 'v5.1.2-dirty',
-      compileDate: wxm0834Info.compileDate || 'Jul 23 2025',
-      compileTime: wxm0834Info.compileTime || '11:39:05',
-      file: '/firmware/weatherxm/fw_release_0.8.34-g86b609b-signed.bin',
-      ...imageFields(wxm0834Info),
-      targetPartition: 'ota_0',
-      targetOffset: 4325376,
-      signed: wxm0834Info.hasSignatureBlock,
-      requiresDualBootPartitionTable: false,
-      notes: [
-        'Signed with WG1200 Secure Boot V2 key',
-        'Preserves existing device identity, LoRa calibration, and Wi-Fi credentials',
-      ],
-    },
-    weatherxm_0_6_2: {
-      id: 'weatherxm_0_6_2',
-      name: 'WeatherXM Official Firmware (v0.6.2)',
-      shortName: 'WeatherXM v0.6.2',
-      tagline: 'Legacy WeatherXM M5 WG1200 Gateway release',
-      description:
-        'Legacy official signed WeatherXM WG1200 gateway firmware v0.6.2.',
-      version: wxm062Info.version || '0.6.2-g8f4dca2-dirty',
-      projectName: wxm062Info.projectName || 'm5_gateway_production',
-      idfVersion: wxm062Info.idfVersion || 'v5.1.2-dirty',
-      compileDate: wxm062Info.compileDate || 'Sep  5 2024',
-      compileTime: wxm062Info.compileTime || '12:59:50',
-      file: '/firmware/weatherxm/fw_release_0.6.2-g8f4dca2-signed.bin',
-      ...imageFields(wxm062Info),
-      targetPartition: 'ota_0',
-      targetOffset: 4325376,
-      signed: wxm062Info.hasSignatureBlock,
-      requiresDualBootPartitionTable: false,
-      notes: [
-        'Signed with WG1200 Secure Boot V2 key',
-        'Preserves existing device identity and calibration',
       ],
     },
   },

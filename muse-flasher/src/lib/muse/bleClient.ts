@@ -127,16 +127,18 @@ const BACKGROUND_VM_STATUSES = new Set([
   'auth_failed',
 ]);
 
-/** "MuseGadget-A1B2C3" -> "homelink-a1b2c3" (the node id the device mints with). */
+/** "MuseGadget-WG1200-A1B2C3" / "MuseGadget-A1B2C3" -> "gadget-a1b2c3"; "HomeLink-A1B2C3" -> "homelink-a1b2c3". */
 export function nodeIdFromBleName(name: string): string | null {
-  const match = name.match(/^(?:MuseGadget|HomeLink|Muse)-([0-9A-Fa-f]{6})$/);
-  return match ? `homelink-${match[1].toLowerCase()}` : null;
+  const match = name.match(/^(MuseGadget|HomeLink|Muse)-(?:[A-Za-z0-9]+-)?([0-9A-Fa-f]{6})$/);
+  if (!match) return null;
+  const prefix = match[1] === 'HomeLink' ? 'homelink' : 'gadget';
+  return `${prefix}-${match[2].toLowerCase()}`;
 }
 
-/** "homelink-a1b2c3" -> "MuseGadget-A1B2C3" (the name the firmware advertises). */
+/** "gadget-a1b2c3" / "homelink-a1b2c3" -> "MuseGadget-WG1200-A1B2C3" (the name the firmware advertises). */
 export function museNameForNodeId(nodeId: string): string | null {
-  const match = nodeId.match(/^homelink-([0-9a-f]{6})$/i);
-  return match ? `MuseGadget-${match[1].toUpperCase()}` : null;
+  const match = nodeId.match(/^(?:gadget|homelink)-([0-9a-f]{6})$/i);
+  return match ? `MuseGadget-WG1200-${match[1].toUpperCase()}` : null;
 }
 
 /** Hides Wi-Fi passwords and tokens in logged Companion commands. */
@@ -691,6 +693,7 @@ export class MuseBleProvisionerClient {
           access_token: accessToken,
           refresh_token: refreshToken,
           token_type: 'device',
+          ...(inputs.vmId ? { preferred_vm_id: inputs.vmId } : {}),
         }),
       );
       this.cb.onStep(6, 'done');

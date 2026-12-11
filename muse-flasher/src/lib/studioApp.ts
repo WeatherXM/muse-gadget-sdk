@@ -177,11 +177,7 @@ export function initWg1200Studio(): void {
 
   // WeatherXM version dropdown
   const wxmSelect = el<HTMLSelectElement>('wxm-version-select');
-  const getSelectedWxmTargetId = (): FirmwareTargetId => {
-    const val = wxmSelect?.value;
-    if (val === 'weatherxm_0_8_34' || val === 'weatherxm_0_6_2') return val;
-    return 'weatherxm';
-  };
+  const getSelectedWxmTargetId = (): FirmwareTargetId => 'weatherxm';
 
   // Update UI whenever FlasherState or WeatherXM dropdown changes
   const renderFlasherState = (state: FlasherState) => {
@@ -272,11 +268,11 @@ export function initWg1200Studio(): void {
       const wxmBle = el('dev-wxm-ble-name');
       if (wxmBle) wxmBle.textContent = d.identity.wxmBleName;
 
-      // The firmware names itself homelink-xxxxxx from the STA MAC's last 3
+      // The firmware names itself gadget-xxxxxx from the STA MAC's last 3
       // octets (esp32/main/identity.c): pre-fill it once per USB device.
       if (provisioner && d.identity.macColonHex !== lastUsbMac) {
         lastUsbMac = d.identity.macColonHex;
-        provisioner.setNodeIdFromUsb(`homelink-${d.identity.shortHexLower}`);
+        provisioner.setNodeIdFromUsb(`gadget-${d.identity.shortHexLower}`);
       }
 
       // Slot cards

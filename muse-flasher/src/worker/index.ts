@@ -107,7 +107,7 @@ async function handleMint(request: Request, env: Env): Promise<Response> {
   const deviceId = field(payload, 'device_id');
   const sdkToken = field(payload, 'sdk_token');
   if (!webToken) return jsonResponse({ error: 'Missing web_token' }, 400);
-  if (!deviceId) return jsonResponse({ error: 'Missing device_id (expected homelink-xxxxxx)' }, 400);
+  if (!deviceId) return jsonResponse({ error: 'Missing device_id (expected gadget-xxxxxx)' }, 400);
 
   const body: Record<string, unknown> = { device_id: deviceId };
   if (sdkToken) body.sdk_token = sdkToken;

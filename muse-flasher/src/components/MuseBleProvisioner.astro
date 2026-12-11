@@ -173,7 +173,7 @@ const rowValue = 'py-1.5 text-ink break-all';
       </div>
 
       <div>
-        <label for="prov-node-id" class={label}>Node ID (<code class="font-mono text-[11px]">homelink-xxxxxx</code>)</label>
+        <label for="prov-node-id" class={label}>Node ID (<code class="font-mono text-[11px]">gadget-xxxxxx</code>)</label>
         <input
           type="text"
           id="prov-node-id"
@@ -182,12 +182,12 @@ const rowValue = 'py-1.5 text-ink break-all';
           autocorrect="off"
           autocapitalize="off"
           spellcheck="false"
-          placeholder="homelink-xxxxxx (filled on BLE or USB connect)"
+          placeholder="gadget-xxxxxx (filled on BLE or USB connect)"
           aria-describedby="prov-node-id-hint"
           class={input}
         />
         <span id="prov-node-id-hint" class={hint}>
-          Lowercase tail of the BLE name <code class="font-mono">MuseGadget-XXXXXX</code>. Sent as <code class="font-mono">device_id</code> when minting.
+          Derived from <code class="font-mono">MuseGadget-WG1200-XXXXXX</code> (legacy pre-0.4.0 devices may report <code class="font-mono">homelink-xxxxxx</code>). Sent as <code class="font-mono">device_id</code> when minting.
         </span>
       </div>
 

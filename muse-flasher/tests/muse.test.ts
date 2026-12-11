@@ -130,14 +130,16 @@ describe('Home Link v5 (matches muse_full_setup.html and ble_server.c)', () => {
 });
 
 describe('BLE helpers', () => {
-  it('derives homelink-xxxxxx from the advertised name', () => {
-    expect(nodeIdFromBleName('MuseGadget-A1B2C3')).toBe('homelink-a1b2c3');
+  it('derives gadget-xxxxxx (or legacy homelink-xxxxxx) from the advertised name', () => {
+    expect(nodeIdFromBleName('MuseGadget-WG1200-001EF8')).toBe('gadget-001ef8');
+    expect(nodeIdFromBleName('MuseGadget-A1B2C3')).toBe('gadget-a1b2c3');
+    expect(nodeIdFromBleName('MuseGadget-Disp-A1B2C3')).toBe('gadget-a1b2c3');
     expect(nodeIdFromBleName('HomeLink-00FF10')).toBe('homelink-00ff10');
-    expect(nodeIdFromBleName('MuseGadget-Disp-A1B2C3')).toBeNull();
   });
 
   it('names the advertised gateway when macOS lists a cached name', () => {
-    expect(museNameForNodeId('homelink-a1b2c3')).toBe('MuseGadget-A1B2C3');
+    expect(museNameForNodeId('gadget-001ef8')).toBe('MuseGadget-WG1200-001EF8');
+    expect(museNameForNodeId('homelink-a1b2c3')).toBe('MuseGadget-WG1200-A1B2C3');
     expect(museNameForNodeId('MeshCore-DeskOS')).toBeNull();
   });
 

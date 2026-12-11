@@ -1,8 +1,4 @@
-export type FirmwareTargetId =
-  | 'muse'
-  | 'weatherxm'
-  | 'weatherxm_0_8_34'
-  | 'weatherxm_0_6_2';
+export type FirmwareTargetId = 'muse' | 'weatherxm';
 
 export interface ManifestFirmwareEntry {
   id: FirmwareTargetId;

@@ -39,7 +39,7 @@ export function deriveDeviceIdentity(macBytes: number[]): DeviceIdentity {
     shortHexUpper,
     shortHexLower,
     wxmBleName: `WXM-${shortHexUpper}`,
-    museBleName: `MuseGadget-${shortHexUpper}`,
+    museBleName: `MuseGadget-WG1200-${shortHexUpper}`,
     homeLinkBleName: `HomeLink-${shortHexUpper}`,
     defaultDeviceId: `wg1200-${shortHexLower}`,
   };
