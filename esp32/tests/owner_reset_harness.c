@@ -41,14 +41,15 @@ static void (*before_open)(void);
 static jmp_buf cut, stalled;
 static const char *const credentials[] = {
     "api_url", "api_url_v2", "noise_host", "access_token", "refresh_token",
-    "auth_token", "vm_url", "username", "pair_sdk_hint", "node_id", "setup_complete",
+    "auth_token", "vm_url", "setup_vm", "username", "pair_sdk_hint", "node_id", "setup_complete",
     // A gadget's: its token proof key and the pair's expiry, and copies a
     // re-provisioning journal left without its marker (the binding's too).
-    "mg_proof_k", "tok_exp", "rp_at", "rp_dk", "rp_bvk",
+    "mg_proof_k", "tok_exp", "rp_at", "rp_svm", "rp_dk", "rp_bvk",
+    // A gadget's token-only setup's mark that it skipped Wi-Fi: the setup's, so it goes in both scopes.
+    "setup_wifi",
 };
 static const char *const wifi_keys[] = {
     "ssid", "password", "wifi_channel", "wifi_others", "wifi_hidden", "wifi_proxy",
-    "setup_wifi",   // a gadget's token-only setup: it goes with the Wi-Fi
 };
 static const char *const binding_keys[] = {
     "dev_key", "dev_key_id", "bound_vm_id", "bound_vm_kind",
@@ -471,7 +472,7 @@ static setup_boot_action_t boot_action(void) {
     bool provisioned = config_is_provisioned();
     bool absent = !provisioned && !lookup("access_token") && !lookup("auth_token");
     return setup_boot_action(lookup("setup_complete") != NULL, provisioned, lookup("ssid") != NULL, absent, false,
-                             true, false, config_wifi_skipped(), false);
+                             true, false, config_wifi_skipped(), false, config_setup_staged_or_unreadable());
 }
 /* Every reset on it finishes, but one with nothing to spare (a keep-Wi-Fi reset on BARE), which is refused with
  * nothing gone. A power cut anywhere leaves either the reset done (boot finishes it from its record) or the old

@@ -25,18 +25,12 @@ gadget after installing and says Done only if it matches.
 The images are flashed one by one at their own offsets, exactly like
 `idf.py flash`, rather than as a single merged image: a merged image would
 pad the gap where NVS lives with 0xFF and wipe the device's pairing and Wi-Fi
-settings on every update.
-
-WeatherXM fork: the WG1200 (OUT_DIR named wxm-wg1200, or a build with the
-dual-boot partition table) gets the non-destructive dual-boot layout instead:
-only the partition table, an otadata that selects ota_1, and the signed app
-in ota_1. Its bootloader, certificates, NVS and stock WeatherXM firmware are
-never written. boards.json marks it "erase": false, so the page never erases.
+settings on every update. Each copy is named by its content (a SHA-256 prefix
+before the file name), so a manifest never names another build's bytes.
 """
 
-import binascii
+import hashlib
 import json
-import shutil
 import struct
 import sys
 from pathlib import Path
@@ -87,28 +81,6 @@ def app_version(image):
     return version
 
 
-def make_otadata_ota1() -> bytes:
-    """Construct an 8 KB otadata image that selects ota_1 (seq=2, VALID)."""
-    def make_entry(seq: int) -> bytes:
-        seq_bytes = struct.pack("<I", seq)
-        crc = binascii.crc32(seq_bytes, 0xFFFFFFFF) & 0xFFFFFFFF
-        entry = struct.pack("<I20sII", seq, b"\xff" * 20, 0x00000002, crc)
-        return entry + b"\xff" * (4096 - len(entry))
-
-    return make_entry(1) + make_entry(2)
-
-
-def is_wg1200_dualboot(build: Path, out: Path) -> bool:
-    if out.name == "wxm-wg1200":
-        return True
-    sdkconfig = build / "sdkconfig"
-    if sdkconfig.exists():
-        text = sdkconfig.read_text(errors="ignore")
-        if 'CONFIG_PARTITION_TABLE_FILENAME="partitions_wg1200_dualboot.csv"' in text:
-            return True
-    return False
-
-
 def main():
     if len(sys.argv) != 4:
         sys.exit(__doc__)
@@ -119,28 +91,17 @@ def main():
     chip = args["extra_esptool_args"]["chip"]
 
     out.mkdir(parents=True, exist_ok=True)
+    parts = []
+    for offset, file in sorted(args["flash_files"].items(), key=lambda kv: int(kv[0], 16)):
+        # Named by content: the installer fetches the parts after the manifest,
+        # and a deploy in between leaves this manifest's parts missing (the
+        # install stops before writing), never another build's under its names.
+        data = (build / file).read_bytes()
+        dest = f"{hashlib.sha256(data).hexdigest()[:16]}-{Path(file).name}"
+        (out / dest).write_bytes(data)
+        parts.append({"path": dest, "offset": int(offset, 16)})
+
     table = (build / args["partition-table"]["file"]).read_bytes()
-
-    if is_wg1200_dualboot(build, out):
-        # Never touch the bootloader (0x0), esp_secure_cert (0xD000), nvs
-        # (0xF000), factory (0x20000), ota_0 (0x420000), nvs_key (0xC20000)
-        # or spiffs (0xC21000). The app copied is whatever the build's
-        # flasher_args.json names: sign it before running this.
-        shutil.copyfile(build / args["partition-table"]["file"], out / "partition-table.bin")
-        (out / "otadata_ota1.bin").write_bytes(make_otadata_ota1())
-        shutil.copyfile(build / args["app"]["file"], out / "muse-gadget.bin")
-        parts = [
-            {"path": "partition-table.bin", "offset": 0xC000},
-            {"path": "otadata_ota1.bin", "offset": 0x13000},
-            {"path": "muse-gadget.bin", "offset": 0x820000},
-        ]
-    else:
-        parts = []
-        for offset, file in sorted(args["flash_files"].items(), key=lambda kv: int(kv[0], 16)):
-            dest = Path(file).name
-            shutil.copyfile(build / file, out / dest)
-            parts.append({"path": dest, "offset": int(offset, 16)})
-
     manifest = {
         "name": name,
         "version": version,
