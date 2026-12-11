@@ -244,8 +244,8 @@ export function initProvisioner(host: ProvisionerHost): ProvisionerApi {
     if (!webToken) {
       throw new Error('Missing web access token: copy it from your logged-in muse.ai tab with the DevTools snippet.');
     }
-    if (!deviceId.startsWith('homelink-')) {
-      throw new Error("Node ID must look like 'homelink-xxxxxx' (connect over BLE or USB, or type it).");
+    if (!/^(?:gadget|homelink)-[0-9a-f]{6}$/i.test(deviceId)) {
+      throw new Error("Node ID must look like 'gadget-xxxxxx' (or legacy 'homelink-xxxxxx'; connect over BLE or USB, or type it).");
     }
     if (sdkToken && !MUSE_SDK_TOKEN_REGEX.test(sdkToken)) {
       log('warn', "SDK token doesn't match the 48-char mgst_ format; sending it anyway...");
