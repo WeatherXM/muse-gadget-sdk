@@ -350,7 +350,7 @@ export function initWg1200Studio(): void {
       const wxmEntry = state.manifest.firmwares[wxmTargetId];
 
       const museBadge = el('muse-card-status-badge');
-      if (museBadge) museBadge.textContent = `v${museEntry.version}`;
+      if (museBadge) museBadge.textContent = `v${museEntry.releaseVersion ?? museEntry.version}`;
       const museSha = el('muse-sha-short');
       if (museSha) museSha.textContent = `${museEntry.sha256.slice(0, 12)}…`;
 
@@ -514,12 +514,13 @@ export function initWg1200Studio(): void {
         ? `Instant Switch to ${entry.shortName}`
         : `Install & Boot ${entry.shortName}`;
     }
+    const displayVer = entry.releaseVersion ?? entry.version;
     if (descEl) {
       descEl.textContent = isInstant
-        ? `${entry.shortName} (${entry.version}) is already verified in ${entry.targetPartition}. Only otadata (0x013000) will be updated (~2 seconds).`
-        : `Writes ${entry.shortName} (${entry.version}) into ${entry.targetPartition} (0x${entry.targetOffset.toString(16)}) and updates otadata to boot it. Your other OTA slot and factory image remain untouched.`;
+        ? `${entry.shortName} (${displayVer}) is already verified in ${entry.targetPartition}. Only otadata (0x013000) will be updated (~2 seconds).`
+        : `Writes ${entry.shortName} (${displayVer}) into ${entry.targetPartition} (0x${entry.targetOffset.toString(16)}) and updates otadata to boot it. Your other OTA slot and factory image remain untouched.`;
     }
-    if (nameEl) nameEl.textContent = `${entry.shortName} (${entry.version})`;
+    if (nameEl) nameEl.textContent = `${entry.shortName} (${displayVer})`;
     if (slotEl) {
       slotEl.textContent = `${entry.targetPartition} (0x${entry.targetOffset.toString(16)})`;
     }

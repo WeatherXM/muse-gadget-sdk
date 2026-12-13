@@ -74,6 +74,22 @@ function computeFileInfo(relativePath) {
   };
 }
 
+// Derive the dated WG1200 release label ("1.0.0-20261213 · g011786c5") from the
+// binary's esp_app_desc_t version ("1.0.0+g011786c5") and compileDate ("Dec 13 2026").
+const MONTHS = {
+  Jan: '01', Feb: '02', Mar: '03', Apr: '04', May: '05', Jun: '06',
+  Jul: '07', Aug: '08', Sep: '09', Oct: '10', Nov: '11', Dec: '12',
+};
+function formatMuseReleaseVersion(version, compileDate) {
+  if (!version) return undefined;
+  const dateMatch = /^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{4})$/.exec((compileDate || '').trim());
+  const month = dateMatch ? MONTHS[dateMatch[1]] : undefined;
+  if (!dateMatch || !month) return version;
+  const yyyymmdd = `${dateMatch[3]}${month}${dateMatch[2].padStart(2, '0')}`;
+  const [base, buildMeta] = version.split('+', 2);
+  return buildMeta ? `${base}-${yyyymmdd} · ${buildMeta}` : `${base}-${yyyymmdd}`;
+}
+
 // Fields every signed app entry shares, read from the image itself.
 function imageFields(info) {
   return {
@@ -131,6 +147,7 @@ const manifest = {
       description:
         'Signed ESP32-S3 Muse Gadget firmware for the WeatherXM WG1200. Installs to ota_1 (0x820000) so your original WeatherXM firmware in ota_0 (0x420000) and factory (0x020000) remain untouched for instant 2-second switching.',
       version: museInfo.version || 'unknown',
+      releaseVersion: formatMuseReleaseVersion(museInfo.version, museInfo.compileDate),
       projectName: museInfo.projectName || 'muse-gadget',
       idfVersion: museInfo.idfVersion || 'v5.4.1',
       compileDate: museInfo.compileDate || 'Apr 19 2026',
