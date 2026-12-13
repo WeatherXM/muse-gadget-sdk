@@ -3789,6 +3789,14 @@ static void update_status(muse_mode_t mode, float now)
         if ((mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING) && !muse_passcode_ui_locked_face()) {
             answer = layout;   /* no reply text on the locked face */
         }
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+        /* Its turns are typed: there's no transcript to read while it thinks,
+         * so the face stays, its ring spinning and the status on the caption
+         * lines inside it. The page, which runs past the ring, comes with the reply. */
+        if (mode == MUSE_MODE_THINKING && s_ring) {
+            answer = -1;
+        }
+#endif
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
         bool review_changed;
         reviewing = muse_review_frame(&view, review, sizeof(review), &review_changed);
