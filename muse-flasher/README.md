@@ -70,6 +70,41 @@ To pre-fill your SDK token locally, put it in the git-ignored `.dev.vars`:
 echo 'MUSE_SDK_TOKEN="mgst_..."' > .dev.vars
 ```
 
+### Cutting a signed WG1200 Muse release (versioning convention)
+
+Release versions match upstream `esp32/version.txt` (`<MAJOR.MINOR.PATCH>`) plus the UTC release date:
+
+```
+<upstream-version>-YYYYMMDD    →  e.g. 1.0.0-20261213 (tag: wg1200-v1.0.0-20261213)
+```
+
+If multiple releases are cut on the same day, append `.2`, `.3`, etc. (e.g. `1.0.0-20261213.2`). Inside the binary's `esp_app_desc_t` header, ESP-IDF stamps `<version.txt>+g<git-short-sha>` (e.g. `1.0.0+g011786c5`), which `npm run manifest:update` reads directly into `public/firmware/manifest.json`.
+
+End-to-end release steps after syncing `facebookincubator/muse-gadget-sdk:main` into `WeatherXM/muse-gadget-sdk:main`:
+
+1. **Build & verify unsigned image on GitHub Actions:**
+   ```bash
+   gh workflow run wg1200-release.yml -R WeatherXM/muse-gadget-sdk --ref main \
+     -f version=1.0.0-YYYYMMDD \
+     -f publish_release=true \
+     -f prerelease=true
+   ```
+   This builds with ESP-IDF v6.0.3, boots the image in ESP32-S3 QEMU, renders 480×480 simulator screenshots, and publishes `wg1200-v1.0.0-YYYYMMDD` (unsigned + devkey-signed).
+2. **Sign locally with WeatherXM's retail RSA-3072 Secure Boot V2 key:**
+   ```bash
+   gh release download wg1200-v1.0.0-YYYYMMDD -R WeatherXM/muse-gadget-sdk \
+     -p "muse-gadget-wg1200-1.0.0-YYYYMMDD-unsigned.bin" -p "partition-table.bin" -p "otadata_ota1.bin"
+   espsecure.py sign_data --version 2 --keyfile /path/to/wg1200_secure_boot_key.pem \
+     --output muse-gadget.bin muse-gadget-wg1200-1.0.0-YYYYMMDD-unsigned.bin
+   ```
+3. **Bundle into `muse-flasher` and `web-flasher`, update manifest & test:**
+   ```bash
+   cp muse-gadget.bin muse-flasher/public/firmware/muse/muse-gadget.bin
+   cp muse-gadget.bin web-flasher/firmware/wxm-wg1200/muse-gadget.bin
+   cd muse-flasher && npm run manifest:update && npm test && npm run typecheck && npm run build
+   ```
+4. **Commit & push to `main`:** `.github/workflows/muse-flasher-cloudflare.yml` automatically deploys the updated signed firmware to `https://muse.weatherxm.com`.
+
 ### Syncing firmware after building `esp32/`
 
 `./esp32/tools/wg1200_dualboot.sh build` copies `muse-gadget.bin`, `partition-table.bin` and `otadata_ota1.bin` into `public/firmware/muse/` and regenerates `public/firmware/manifest.json` (size, SHA-256, MD5, app ELF SHA-256 and signing key digest per image). To regenerate it by hand:

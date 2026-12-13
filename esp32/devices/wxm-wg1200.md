@@ -151,8 +151,11 @@ attached that could be the WG1200, pass its port or USB serial number
 ### Releases, the QEMU boot check and screenshots
 
 `.github/workflows/wg1200-release.yml` builds a release on GitHub: push a
-`wg1200-v<X.Y.Z>` tag, or run the workflow by hand with a version (it publishes
-only with `publish_release`). `tools/wg1200_release_build.sh VERSION OUT_DIR`
+`wg1200-v<version>` tag, or run the workflow by hand with a version (it publishes
+only with `publish_release`). Release versions follow
+`<upstream-version>-YYYYMMDD` — matching `esp32/version.txt` plus the UTC release
+date (for example `1.0.0-20261213`, tag `wg1200-v1.0.0-20261213`; append `.2`
+for a second release on the same day). `tools/wg1200_release_build.sh VERSION OUT_DIR`
 is the build it runs, and stops if an SDK token is set anywhere it could reach
 the image. A release holds:
 
