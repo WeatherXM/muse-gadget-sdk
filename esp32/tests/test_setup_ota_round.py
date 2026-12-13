@@ -50,6 +50,8 @@ FUNCTIONS = (
     "static bool save_setup_wifi(",
     "static void commit_setup_wifi(",
     "static void give_back_trial(",
+    "static wifi_known_auth_t owe_kept(",
+    "static wifi_known_auth_t joined_kind(",
     "static bool put_back_setup_wifi(",
     "static bool start_wifi_join_ota_if_requested(",
     "static void ble_ota_status(const ota_event_t *ev, void *user) {",
@@ -136,9 +138,11 @@ static char g_status[48];
 static bool provision_gate_take(void) { ev("gate"); return true; }
 static void operation_gate_give(void) { ev("ungate"); }
 static bool link_pairing_provisioning_session_valid(uint32_t g) { return g != 0; }
+static bool link_pairing_extend_provisioning_deadline(uint32_t g) { return g != 0; }
 static bool require_provisioning_pairing_session(uint32_t g) { return g != 0; }
 static bool link_pairing_session_is_current(uint32_t g) { return g != 0; }
 static void setup_stage_set(const char *s) { (void)s; }
+static atomic_bool s_setup_credentials_on_trial;
 static bool ble_server_send_pairing_status(const char *s, uint32_t g) {
     (void)g;
     snprintf(g_status, sizeof(g_status), "%s", s);
@@ -149,6 +153,8 @@ static bool ble_server_send_pairing_status(const char *s, uint32_t g) {
 }
 static void setup_window_lock_take(void) {}
 static void setup_window_lock_give(void) {}
+/* The session a failed Wi-Fi join kept for a retry (app.c, run by test_link_pairing_handshake). */
+static uint32_t s_retry_session;
 static void ui_set_status(const char *s) { (void)s; }
 static void ui_set_wifi(const char *s) { (void)s; }
 void led_status_set_state(led_state_t s) { (void)s; }
@@ -166,9 +172,13 @@ static bool g_set_up;             /* a set-up gadget set up again: its old setup
 static bool wifi_mgr_is_connected(void) { return g_connected; }
 static __attribute__((unused)) void wifi_mgr_disconnect(void) { ev("wifi_disconnect"); }
 static __attribute__((unused)) bool config_setup_complete(void) { return g_set_up; }
+/* app.c's: a setup's network out on trial (save_setup_wifi() to done:). */
+static __attribute__((unused)) bool s_setup_wifi_out, s_setup_wifi_owed_before, s_setup_wifi_owed_now;
 static void setup_fail_for_session(const char *stage, const char *status, const char *reason, uint32_t g) {
     (void)g;
     char e[48];
+    /* A re-setup's failure owes its network's revert before its journal is rolled back (app.c). */
+    if (g_set_up && s_setup_wifi_out) { ev("owe"); s_setup_wifi_owed_now = true; }
     snprintf(e, sizeof(e), "fail:%s:%s", stage, status);
     ev(e);
     snprintf(e, sizeof(e), "reason:%s", reason);
@@ -200,8 +210,12 @@ static wifi_known_list_t g_saved_copy;
 wifi_known_list_t *wifi_known_snapshot(void) { ev("snapshot"); return &g_saved_copy; }
 bool wifi_known_put_back(wifi_known_list_t *l) { assert(l == &g_saved_copy); ev("put_back"); return true; }
 void wifi_known_drop(wifi_known_list_t *l) { assert(l == &g_saved_copy); ev("drop"); }
+static const char *g_prior_trial;
+static int g_trial_joins;
 bool wifi_known_trial_begin(const wifi_known_list_t *before, const char *ssid) {
-    assert(before == &g_saved_copy); (void)ssid; ev("trial_begin"); return g_trial_ok;
+    assert(before == &g_saved_copy); (void)ssid; ev("trial_begin");
+    if (g_trial_ok && g_prior_trial[0]) g_trial_joins = 0;   /* another network takes the trial: its joins start over */
+    return g_trial_ok;
 }
 bool wifi_known_trial_end(void) { ev("trial_end"); return true; }
 /* A trial an earlier setup left running (its network's name), given back by one that fails. */
@@ -222,6 +236,7 @@ static wifi_known_auth_t g_saved_auth = WIFI_KNOWN_AUTH_UNKNOWN;
 static bool g_lookup_ok = true;
 bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
     (void)ssid;
+    ev("lookup");
     *found = g_saved_auth != WIFI_KNOWN_AUTH_UNKNOWN;
     *auth = g_saved_auth;
     return g_lookup_ok;
@@ -233,6 +248,47 @@ static bool wifi_mgr_joins(wifi_known_auth_t auth) {
            || (auth == WIFI_KNOWN_AUTH_OWE && g_owe_joins);
 }
 static wifi_known_auth_t wifi_mgr_network_auth(const char *ssid) { (void)ssid; ev("network_auth"); return g_network_auth; }
+/* The access point the join took speaks WPA3 alone (wifi_mgr_connected_wpa3_only), the
+ * kind the device's scans heard the network as (wifi_mgr_heard_network_auth), and the
+ * connection held to WPA3 (wifi_mgr_require_wpa3). */
+static bool g_wpa3_only;
+static wifi_known_auth_t g_listed = WIFI_KNOWN_AUTH_UNKNOWN;
+static bool wifi_mgr_connected_wpa3_only(void) { return g_wpa3_only; }
+static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid, bool with_password) {
+    (void)ssid; assert(with_password); return g_listed;
+}
+static bool g_require_fails;
+static bool wifi_mgr_require_wpa3(void) { ev("require_wpa3"); return !g_require_fails; }
+/* A revert a re-setup a power cut stopped owes (wifi_known_trial_revert_owed), and
+ * whether it holds. */
+static bool g_revert_owed, g_revert_fails;
+static bool s_trial_revert_due;   /* app.c's: a cut-short re-setup's revert boot couldn't owe */
+bool wifi_known_trial_revert_owed(void) { return g_revert_owed; }
+bool wifi_known_trial_owe_clear(void) { ev("owe_clear"); g_revert_owed = false; return true; }
+bool wifi_known_trial_revert(void) {
+    ev("trial_revert");
+    if (g_revert_fails) return false;
+    g_revert_owed = false;
+    return true;
+}
+/* The trial's joins as stored (wifi_known_trial_joins: a trial already running
+ * keeps its count until another takes its name). */
+static int g_trial_joins;
+int wifi_known_trial_joins(int added) { return g_trial_joins += added; }
+static bool g_joins_unread;   /* the running trial's joins can't be read */
+int wifi_known_trial_joins_read(void) { ev("joins_read"); return g_joins_unread ? WIFI_KNOWN_TRIAL_UNSTORED : g_trial_joins; }
+/* The heartbeat's clock for the network on trial (wifi_trial_tick()), started
+ * (with what the trial it took over had used up), and given back with it. */
+static int g_clock_joins = -1;
+static void trial_clock_take(void) { ev("clock_lock"); }
+static void trial_clock_give(void) { ev("clock_unlock"); }
+static void wifi_trial_clock_take_over(int prior_joins) { g_clock_joins = prior_joins; ev("clock_take_over"); }
+static void wifi_trial_clock_start(const char *ssid) { (void)ssid; ev("trial_clock"); }
+static void wifi_trial_clock_give_back(const char *prior) {
+    char e[48];
+    snprintf(e, sizeof(e), "clock_back:%s", prior);
+    ev(e);
+}
 bool wifi_known_set_proxy(const char *ssid, const network_proxy_config_t *p) {
     (void)ssid; (void)p; ev("set:proxy"); return true;
 }
@@ -678,6 +734,8 @@ class SetupOtaRoundTest(unittest.TestCase):
                 expected = "SETUP_BOOT_CLEAR_PARTIAL"   # a Wi-Fi setup that hadn't committed: never promoted
             elif not complete and provisioned and pending and not skipped:
                 expected = "SETUP_BOOT_CLEAR_OTA_ROUND"   # a token-only setup never runs one
+            elif complete and not provisioned and absent:
+                expected = "SETUP_BOOT_FINISH_UNPAIR"   # whatever supplies Wi-Fi: the owner's networks go with it
             elif override:
                 expected = ("SETUP_BOOT_MARK_COMPLETE" if not complete and provisioned
                             else "SETUP_BOOT_KEEP")
@@ -685,13 +743,11 @@ class SetupOtaRoundTest(unittest.TestCase):
                 if skipped:
                     expected = "SETUP_BOOT_CLEAR_UNFINISHED"   # a token-only setup cut short goes whole
                 elif not provisioned:
-                    expected = "SETUP_BOOT_KEEP"   # saved Wi-Fi alone is an unpaired device
+                    expected = "SETUP_BOOT_KEEP"   # saved Wi-Fi alone (joined before pairing) is no pair
                 else:
                     # A gadget's marker goes last, with its proof key: no legacy pair there.
                     expected = ("SETUP_BOOT_MARK_COMPLETE" if wifi and not gadget
                                 else "SETUP_BOOT_CLEAR_PARTIAL")
-            elif not provisioned and absent:
-                expected = "SETUP_BOOT_FINISH_UNPAIR"
             elif not wifi and muse and not skipped:
                 expected = "SETUP_BOOT_CLEAR_NO_WIFI"
             else:
@@ -722,7 +778,7 @@ class SetupOtaRoundTest(unittest.TestCase):
         self.assertLess(run.index("atomic_store(&s_ota_pending_verify, true);"), decide)
         ota_round = run[run.index("case SETUP_BOOT_CLEAR_OTA_ROUND:"):]
         ota_round = ota_round[:ota_round.index("break;")]
-        self.assertIn("config_unpair()", ota_round)
+        self.assertIn("config_clear_pairing()", ota_round)   # a setup's: its network stays
         self.assertNotIn("config_mark_setup_complete", ota_round)
         # The rollback waits for a setup in progress and re-checks.
         verify = function_source(APP.read_text(), "static void ota_verify_task(")
