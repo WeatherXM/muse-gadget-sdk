@@ -16,7 +16,8 @@
 # ESP-IDF v6.0.3, a boot of it in Espressif's ESP32-S3 QEMU, and the UI's
 # screens from the desktop simulator, published as a GitHub Release.
 #
-#   - a wg1200-v<X.Y.Z> tag builds and publishes that release;
+#   - a wg1200-v<upstream-version>-YYYYMMDD tag (matching esp32/version.txt,
+#     e.g. wg1200-v1.0.0-20261213) builds and publishes that release;
 #   - "Run workflow" builds <version> and publishes it only with
 #     publish_release (otherwise the files stay on the run as artifacts);
 #   - a pull request that changes this pipeline runs it without publishing.
@@ -29,9 +30,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Release version (MAJOR.MINOR.PATCH), published as tag wg1200-v<version>
+        description: Release version (<esp32/version.txt>-YYYYMMDD, e.g. 1.0.0-20261213), published as tag wg1200-v<version>
         required: true
-        default: "0.3.0"
+        default: "1.0.0-20261213"
       publish_release:
         description: Publish the GitHub Release (off - build, boot and render only)
         type: boolean
