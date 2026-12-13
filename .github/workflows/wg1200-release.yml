@@ -297,7 +297,12 @@ jobs:
           {
             echo "## Muse Gadget for the WeatherXM WG1200, $VERSION"
             echo
+            app_ver=$(grep -m1 '^app_version=' BUILD_INFO.txt | cut -d= -f2- || true)
             echo "Built from \`$GITHUB_SHA\` with ESP-IDF $IDF_VERSION by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). No SDK token is built in: send yours over USB serial after flashing (\`>sdk_token=mgst_...\`)."
+            if [ -n "$app_ver" ]; then
+              echo
+              echo "> **Versioning:** GitHub Release tag \`$TAG\` maps to binary \`esp_app_desc_t\` header version \`$app_ver\` (upstream \`esp32/version.txt\` + commit SHA). \`muse.weatherxm.com\` displays this as \`${VERSION} · ${app_ver#*+}\` while matching slots by the binary header."
+            fi
             echo
             echo "![The WG1200's Muse screens]($base/wg1200_preview_sheet.png)"
             echo

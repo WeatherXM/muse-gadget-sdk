@@ -30,6 +30,7 @@
       "tagline": "Hatch Link + Companion BLE + Weather Station Touch UI",
       "description": "Signed ESP32-S3 Muse Gadget firmware for the WeatherXM WG1200. Installs to ota_1 (0x820000) so your original WeatherXM firmware in ota_0 (0x420000) and factory (0x020000) remain untouched for instant 2-second switching.",
       "version": "1.0.0+g011786c5",
+      "releaseVersion": "1.0.0-20261213 · g011786c5",
       "projectName": "muse-gadget",
       "idfVersion": "v6.0.3",
       "compileDate": "Dec 13 2026",

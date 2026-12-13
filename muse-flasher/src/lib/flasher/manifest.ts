@@ -7,6 +7,8 @@ export interface ManifestFirmwareEntry {
   tagline: string;
   description: string;
   version: string;
+  /** Human-facing release label (e.g. "1.0.0-20261213 · g011786c5"); `version` stays the exact esp_app_desc_t header for slot checks. */
+  releaseVersion?: string;
   projectName: string;
   idfVersion: string;
   compileDate: string;
