@@ -366,6 +366,21 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     add_test(NAME muse_status_label_320x240 COMMAND muse_status_label_test 320 240 0)
     set_tests_properties(muse_status_label muse_status_label_round_240 muse_status_label_320x240 PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+    # The WG1200's own turn: Muse's status in the state label while it thinks.
+    add_executable(muse_wg1200_thinking_test tests/wg1200_thinking_harness.c ${caption_sources})
+    target_include_directories(muse_wg1200_thinking_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_wg1200_thinking_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_wg1200_thinking_test PRIVATE ${caption_compile_options})
+    # The board's define for the UI alone (the harness includes muse_ui.c), with a stand-in for its esp_attr.h.
+    target_include_directories(muse_wg1200_thinking_test PRIVATE tests/wg1200_fakes)
+    set_source_files_properties(tests/wg1200_thinking_harness.c PROPERTIES
+        COMPILE_DEFINITIONS CONFIG_MUSE_BOARD_WXM_WG1200=1)
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_wg1200_thinking_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    add_test(NAME muse_wg1200_thinking COMMAND muse_wg1200_thinking_test)
+    set_tests_properties(muse_wg1200_thinking PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
     add_executable(muse_avatar_ui_test tests/avatar_ui_harness.c ${caption_sources}
         "${MUSE_COMPONENT_DIR}/muse_avatar_render.c")
     target_include_directories(muse_avatar_ui_test PRIVATE ${caption_includes})

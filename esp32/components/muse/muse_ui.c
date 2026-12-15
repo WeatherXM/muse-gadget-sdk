@@ -3632,12 +3632,25 @@ static void update_status(muse_mode_t mode, float now)
      * request from the phone or a scheduled task shows here too: the
      * server's label when it sent one, in the owner's language. */
     muse_state_presence(&s_presence, s_presence_text, sizeof(s_presence_text), &s_presence_version);
-    muse_presence_t presence = mode == MUSE_MODE_IDLE && name == MODE_NAMES[MUSE_MODE_IDLE]
-                                   ? s_presence : MUSE_PRESENCE_UNKNOWN;
+    bool status_shown = mode == MUSE_MODE_IDLE && name == MODE_NAMES[MUSE_MODE_IDLE];
+    bool own_turn = false;   /* the status is of this unit's own turn: Thinking's colour stays */
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    /* Its face stays up through Thinking (see the answer below), so the
+     * status of its own turn shows there as a phone's request does while
+     * idle: the server's label as it changes ("Searching weather"), and
+     * "Thinking" until the first one comes. */
+    if (mode == MUSE_MODE_THINKING && s_ring && !name[0]) {
+        status_shown = own_turn = true;
+        name = "Thinking";
+    }
+#endif
+    muse_presence_t presence = status_shown ? s_presence : MUSE_PRESENCE_UNKNOWN;
     if (presence == MUSE_PRESENCE_BUSY) {
-        name = "Working";
-        uint32_t working = muse_pixel_working_accent();
-        accent = working ? working : muse_pixel_accent(MUSE_MODE_THINKING);
+        if (!own_turn) {
+            name = "Working";
+            uint32_t working = muse_pixel_working_accent();
+            accent = working ? working : muse_pixel_accent(MUSE_MODE_THINKING);
+        }
     } else if (presence == MUSE_PRESENCE_APPROVAL) {
         name = "Needs approval";
         accent = COLOR_APPROVAL;
@@ -3789,6 +3802,14 @@ static void update_status(muse_mode_t mode, float now)
         if ((mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING) && !muse_passcode_ui_locked_face()) {
             answer = layout;   /* no reply text on the locked face */
         }
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+        /* Its turns are typed: there's no transcript to read while it thinks,
+         * so the face stays, its ring spinning and the status in the state
+         * label. The page, which runs past the ring, comes with the reply. */
+        if (mode == MUSE_MODE_THINKING && s_ring) {
+            answer = -1;
+        }
+#endif
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
         bool review_changed;
         reviewing = muse_review_frame(&view, review, sizeof(review), &review_changed);
@@ -3807,6 +3828,20 @@ static void update_status(muse_mode_t mode, float now)
         }
 #endif
     }
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    /* The caption while it thinks is the prompt that went out ("SENT: ...",
+     * a page at a time): under the status that reads as noise, so the caption
+     * lines stay empty until the reply, or an error, takes them. */
+    static bool s_prompt_hidden;
+    bool prompt_hidden = mode == MUSE_MODE_THINKING && s_ring && answer < 0;
+    if (prompt_hidden != s_prompt_hidden) {
+        s_prompt_hidden = prompt_hidden;
+        fresh = true;   /* the caption it kept comes back as it was */
+    }
+    if (prompt_hidden) {
+        shown = "";
+    }
+#endif
     if (answer != s_answer || relaid) {
         set_answer(answer);
         fresh = true;   /* the caption moves between labels */
